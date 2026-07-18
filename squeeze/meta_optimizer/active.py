@@ -136,6 +136,8 @@ def run_active_evaluation(
     random_budget: int,
     seed: int,
     ensemble_weighting: str = "uniform",
+    exploit_count: int | None = None,
+    uncertainty_count: int | None = None,
 ) -> dict[str, Any]:
     _require_reproducible_git_state()
     config_path = _inside_project(config_path)
@@ -193,7 +195,15 @@ def run_active_evaluation(
         learned_budget=learned_budget,
         random_budget=random_budget,
         seed=seed,
+        exploit_count=exploit_count,
+        uncertainty_count=uncertainty_count,
     )
+    role_counts = {
+        role: sum(
+            item["selection_role"] == role for item in selection["learned"]
+        )
+        for role in ("exploit", "uncertainty", "novelty")
+    }
 
     tier0_protocol = _tier0_protocol(config)
     data_cache = _prepare_tier0_data_cache(tier0_protocol)
@@ -350,7 +360,8 @@ def run_active_evaluation(
             "learned_budget": learned_budget,
             "matched_random_budget": random_budget,
             "parent_fingerprints": [item["schedule_fingerprint"] for item in ranked_parents],
-            "policy": "50-percent-exploit-25-percent-uncertainty-remainder-novelty",
+            "policy": "explicit-exploit-uncertainty-remainder-novelty",
+            "role_counts": role_counts,
             "ensemble_weighting": ensemble_weighting,
         },
         "evaluations": measured,
@@ -381,6 +392,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--learned-budget", type=int, default=4)
     parser.add_argument("--random-budget", type=int, default=4)
+    parser.add_argument("--exploit-count", type=int)
+    parser.add_argument("--uncertainty-count", type=int)
     parser.add_argument("--seed", type=int, default=1729)
     parser.add_argument(
         "--ensemble-weighting",
@@ -400,6 +413,8 @@ def main() -> int:
         random_budget=args.random_budget,
         seed=args.seed,
         ensemble_weighting=args.ensemble_weighting,
+        exploit_count=args.exploit_count,
+        uncertainty_count=args.uncertainty_count,
     )
     print(json.dumps({"status": report["status"], "comparison": report["comparison"]}, indent=2))
     return 0 if report["comparison"]["accepted"] else 2

@@ -86,6 +86,46 @@ def test_active_batch_balances_exploitation_uncertainty_novelty_and_random() -> 
     assert all(item["selection_role"] == "matched-random" for item in selection["random"])
 
 
+def test_active_batch_supports_an_exploit_heavy_role_budget() -> None:
+    parent = _uniform_schedule()
+
+    selection = select_active_candidates(
+        parents=(parent,),
+        scorer=_IndexedScores(),
+        existing_fingerprints=set(),
+        learned_budget=8,
+        random_budget=8,
+        seed=1738,
+        exploit_count=7,
+        uncertainty_count=0,
+    )
+
+    assert [item["selection_role"] for item in selection["learned"]] == [
+        "exploit",
+        "exploit",
+        "exploit",
+        "exploit",
+        "exploit",
+        "exploit",
+        "exploit",
+        "novelty",
+    ]
+
+
+def test_active_batch_rejects_role_counts_larger_than_the_learned_budget() -> None:
+    with pytest.raises(ValueError, match="role counts"):
+        select_active_candidates(
+            parents=(_uniform_schedule(),),
+            scorer=_IndexedScores(),
+            existing_fingerprints=set(),
+            learned_budget=4,
+            random_budget=4,
+            seed=1729,
+            exploit_count=4,
+            uncertainty_count=1,
+        )
+
+
 def test_validation_ensemble_weights_favor_strong_replicas_without_test_leakage() -> None:
     reports = (
         {

@@ -203,6 +203,8 @@ def select_active_candidates(
     learned_budget: int,
     random_budget: int,
     seed: int,
+    exploit_count: int | None = None,
+    uncertainty_count: int | None = None,
 ) -> dict[str, tuple[dict[str, object], ...]]:
     if not parents:
         raise ValueError("active selection requires at least one parent")
@@ -225,21 +227,31 @@ def select_active_candidates(
         raise ValueError("active scorer returned the wrong number of scores")
 
     remaining = set(range(len(pool)))
-    exploit_count = max(1, round(learned_budget * 0.5))
-    uncertainty_count = max(0, round(learned_budget * 0.25))
-    if exploit_count + uncertainty_count > learned_budget:
-        uncertainty_count = learned_budget - exploit_count
-    novelty_count = learned_budget - exploit_count - uncertainty_count
+    resolved_exploit_count = (
+        max(1, round(learned_budget * 0.5))
+        if exploit_count is None
+        else exploit_count
+    )
+    resolved_uncertainty_count = (
+        max(0, round(learned_budget * 0.25))
+        if uncertainty_count is None
+        else uncertainty_count
+    )
+    if resolved_exploit_count < 0 or resolved_uncertainty_count < 0:
+        raise ValueError("active role counts must be nonnegative")
+    if resolved_exploit_count + resolved_uncertainty_count > learned_budget:
+        raise ValueError("active role counts exceed the learned budget")
+    novelty_count = learned_budget - resolved_exploit_count - resolved_uncertainty_count
     chosen: list[tuple[int, str]] = []
     exploit = sorted(remaining, key=lambda index: (scores[index][0], -index), reverse=True)[
-        :exploit_count
+        :resolved_exploit_count
     ]
     for index in exploit:
         remaining.remove(index)
         chosen.append((index, "exploit"))
     uncertain = sorted(
         remaining, key=lambda index: (scores[index][1], -index), reverse=True
-    )[:uncertainty_count]
+    )[:resolved_uncertainty_count]
     for index in uncertain:
         remaining.remove(index)
         chosen.append((index, "uncertainty"))

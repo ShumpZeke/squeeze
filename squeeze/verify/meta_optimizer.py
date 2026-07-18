@@ -87,6 +87,32 @@ def validate_active_metrics(
         raise ValueError("active learned budget does not match evaluations")
     if len(random) != int(selection.get("matched_random_budget", -1)):
         raise ValueError("active random budget does not match evaluations")
+    recorded_role_counts = selection.get("role_counts")
+    if recorded_role_counts is not None:
+        if not isinstance(recorded_role_counts, Mapping):
+            raise ValueError("active role counts are invalid")
+        roles = ("exploit", "uncertainty", "novelty")
+        if set(recorded_role_counts) != set(roles):
+            raise ValueError("active role counts have invalid fields")
+        computed_role_counts = {
+            role: sum(
+                evaluation.get("arm") == "learned"
+                and evaluation.get("selection_role") == role
+                for evaluation in evaluations
+            )
+            for role in roles
+        }
+        if any(
+            int(recorded_role_counts[role]) != computed_role_counts[role]
+            for role in roles
+        ):
+            raise ValueError("active role counts do not match evaluations")
+        if any(
+            evaluation.get("arm") == "matched-random"
+            and evaluation.get("selection_role") != "matched-random"
+            for evaluation in evaluations
+        ):
+            raise ValueError("active random selection role is invalid")
 
     computed = compare_active_results(
         learned_fitness=learned,

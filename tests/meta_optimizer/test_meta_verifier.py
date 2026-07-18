@@ -64,6 +64,31 @@ def test_metric_validator_recomputes_fitness_and_strict_comparison() -> None:
     )
     assert result["accepted"] is True
 
+    report["selection"]["role_counts"] = {
+        "exploit": 1,
+        "uncertainty": 0,
+        "novelty": 0,
+    }
+    report["evaluations"][0]["selection_role"] = "exploit"
+    report["evaluations"][1]["selection_role"] = "matched-random"
+    validate_active_metrics(
+        report,
+        config=config,
+        historical_local_llm_fitness=0.9,
+        prior_active_random_fitness=(0.95,),
+    )
+    report["selection"]["role_counts"]["exploit"] = 0
+    report["selection"]["role_counts"]["novelty"] = 1
+    with pytest.raises(ValueError, match="role counts"):
+        validate_active_metrics(
+            report,
+            config=config,
+            historical_local_llm_fitness=0.9,
+            prior_active_random_fitness=(0.95,),
+        )
+    report["selection"]["role_counts"]["exploit"] = 1
+    report["selection"]["role_counts"]["novelty"] = 0
+
     report["evaluations"][0]["metrics"]["fitness"] += 0.01
     with pytest.raises(ValueError, match="fitness"):
         validate_active_metrics(
