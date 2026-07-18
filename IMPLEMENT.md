@@ -120,4 +120,6 @@ The overnight wrapper is:
 & .\.venv\Scripts\python.exe -m squeeze.watchdog --checkpoint checkpoints\tier1-pythia-160m.json --event-log reports\tier1-watchdog.jsonl --hours 8 -- .\.venv\Scripts\python.exe -m squeeze.run --config configs\tier1-pythia-160m.toml --resume
 ```
 
+`--resume` is bootstrap-safe: if the named checkpoint is absent, the command starts a fresh atomic run; if it exists, the evaluator/proposer identities must match and the complete loop state is restored. This lets the same watchdog command serve both the first launch and every restart.
+
 Tier 1 search evidence, export, and all Tier 2/Tier 3 claims remain pending until their gates pass.

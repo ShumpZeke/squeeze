@@ -248,6 +248,10 @@ def validate_scoped_git_status(status_output: str) -> None:
         )
 
 
+def resolve_resume_mode(*, requested: bool, checkpoint_path: Path) -> bool:
+    return requested and checkpoint_path.is_file()
+
+
 def _require_reproducible_git_state() -> None:
     completed = subprocess.run(
         ["git", "status", "--porcelain", "--", "requirements", "squeeze", "tests", "configs"],
@@ -558,6 +562,7 @@ def run_tier1(
         config = config.smoke()
     output_path = _inside_project(config.output_path)
     checkpoint_path = _inside_project(config.checkpoint_path)
+    resume_existing = resolve_resume_mode(requested=resume, checkpoint_path=checkpoint_path)
     lockfile_path = _inside_project(config.lockfile_path)
     _require_reproducible_git_state()
     if not lockfile_path.is_file():
@@ -727,7 +732,7 @@ def run_tier1(
         evaluate_heldout=evaluate_heldout,
         proposer=proposer,
         checkpoint_path=checkpoint_path,
-        resume=resume,
+        resume=resume_existing,
     )
 
     evaluations = []

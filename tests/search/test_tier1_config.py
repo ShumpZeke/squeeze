@@ -2,7 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from squeeze.search.tier1_pipeline import load_tier1_config, validate_scoped_git_status
+from squeeze.search.tier1_pipeline import (
+    load_tier1_config,
+    resolve_resume_mode,
+    validate_scoped_git_status,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -24,3 +28,12 @@ def test_tier1_provenance_rejects_dirty_runtime_scope() -> None:
     validate_scoped_git_status("")
     with pytest.raises(RuntimeError, match="committed implementation"):
         validate_scoped_git_status(" M squeeze/search/engine.py\n")
+
+
+def test_resume_flag_bootstraps_only_when_checkpoint_is_absent(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "tier1.json"
+
+    assert resolve_resume_mode(requested=True, checkpoint_path=checkpoint) is False
+    checkpoint.write_text("{}", encoding="utf-8")
+    assert resolve_resume_mode(requested=True, checkpoint_path=checkpoint) is True
+    assert resolve_resume_mode(requested=False, checkpoint_path=checkpoint) is False
