@@ -1,13 +1,19 @@
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from squeeze.search.tier1_joint import GGUFJointSchedule, build_joint_schedules
 from squeeze.search.tier1_joint_pipeline import (
+    _joint_bench,
     _load_measurement_cache,
     _resolve_measurement_commit,
     _write_measurement_cache,
 )
+from squeeze.search.tier1_gguf_pipeline import load_gguf_config
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_joint_schedule_covers_every_drop_and_remaps_protection() -> None:
@@ -56,3 +62,29 @@ def test_joint_measurement_resume_commit_must_exist_and_be_ancestor() -> None:
     assert _resolve_measurement_commit(current[:12]) == current
     with pytest.raises(subprocess.CalledProcessError):
         _resolve_measurement_commit("0" * 40)
+
+
+def test_joint_bench_discards_one_transient_and_requires_a_stable_pair(
+    monkeypatch,
+) -> None:
+    import squeeze.search.tier1_joint_pipeline as pipeline
+
+    speeds = iter((395.0, 430.0, 431.0))
+
+    def fake_bench(config, model_path):
+        return {
+            "decode_tok_per_s": next(speeds),
+            "load_guard": {"accepted": True},
+            "cpu_affinity": [0, 2, 4, 6, 8, 10],
+            "priority_class": "high",
+        }
+
+    monkeypatch.setattr(pipeline, "_bench", fake_bench)
+    config = load_gguf_config(PROJECT_ROOT / "configs" / "tier1-gguf-pythia-160m.toml")
+
+    result = _joint_bench(config, Path("model.gguf"))
+
+    assert result["measurement_attempts"] == 3
+    assert result["selected_pair_indices"] == [1, 2]
+    assert result["decode_tok_per_s"] == 430.5
+    assert result["selected_pair_relative_spread"] < 0.02

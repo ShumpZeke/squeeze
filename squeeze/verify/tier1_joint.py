@@ -14,14 +14,18 @@ from squeeze.search.gguf_prune import write_pruned_fp16_gguf
 from squeeze.search.tier1_gguf_pipeline import (
     PROJECT_ROOT,
     _perplexity,
+    _quantize,
+    _quantize_uniform,
     load_gguf_config,
 )
+from squeeze.search.tier1_gguf import GGUFSchedule as PerLayerSchedule
 from squeeze.search.tier1_joint import GGUFJointSchedule
 from squeeze.search.tier1_joint_pipeline import (
     _generate_imatrix,
     _joint_bench,
     _quantize_imatrix,
     _quantize_joint,
+    _select_per_layer_dynamic_baseline,
 )
 from squeeze.search.tier1_joint_report import validate_tier1_joint_report
 from squeeze.verify.tier1_gguf import verify_tier1_gguf
@@ -114,18 +118,22 @@ def verify_tier1_joint(
     if report["provenance"]["config_snapshot"] != config.snapshot():
         raise ValueError("Tier 1 joint verifier config snapshot does not match the report")
     measurement_commit = report["provenance"]["measurement_git_commit"]
-    if subprocess.run(
-        ["git", "cat-file", "-e", f"{measurement_commit}^{{commit}}"],
-        cwd=PROJECT_ROOT,
-        check=False,
-    ).returncode != 0:
-        raise ValueError("Tier 1 joint verifier measurement commit is unavailable")
-    if subprocess.run(
-        ["git", "merge-base", "--is-ancestor", measurement_commit, "HEAD"],
-        cwd=PROJECT_ROOT,
-        check=False,
-    ).returncode != 0:
-        raise ValueError("Tier 1 joint verifier measurement commit is not an ancestor")
+    for label, commit in (
+        ("evidence", report["provenance"]["git_commit"]),
+        ("measurement", measurement_commit),
+    ):
+        if subprocess.run(
+            ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+            cwd=PROJECT_ROOT,
+            check=False,
+        ).returncode != 0:
+            raise ValueError(f"Tier 1 joint verifier {label} commit is unavailable")
+        if subprocess.run(
+            ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
+            cwd=PROJECT_ROOT,
+            check=False,
+        ).returncode != 0:
+            raise ValueError(f"Tier 1 joint verifier {label} commit is not an ancestor")
 
     checked: list[str] = []
     for label, receipt in (
@@ -134,7 +142,8 @@ def verify_tier1_joint(
         ("base logits", report["reference"]["base_logits"]),
         ("per-layer report", report["reference"]["per_layer_report"]),
         ("structural search report", report["reference"]["structural_search_report"]),
-        ("dynamic imatrix", report["dynamic_baseline"]["imatrix"]),
+        ("calibrated imatrix", report["calibrated_baseline"]["imatrix"]),
+        ("calibrated artifact", report["calibrated_baseline"]["artifact"]),
         ("dynamic artifact", report["dynamic_baseline"]["artifact"]),
     ):
         _verify_receipt(receipt, label)
@@ -142,12 +151,12 @@ def verify_tier1_joint(
     for label, receipt in report["toolchain"]["receipts"].items():
         _verify_receipt(receipt, f"toolchain {label}")
         checked.append(f"toolchain {label}")
-    for comparator in report["same_runtime_uniform4"]:
+    for anchor in report["same_runtime_anchors"]:
         _verify_receipt(
-            comparator["artifact"],
-            f"uniform comparator {comparator['variant_id']}",
+            anchor["artifact"],
+            f"same-runtime anchor {anchor['variant_id']}",
         )
-        checked.append(f"uniform comparator {comparator['variant_id']}")
+        checked.append(f"same-runtime anchor {anchor['variant_id']}")
     for candidate in report["candidates"]:
         _verify_receipt(candidate["artifact"], f"candidate {candidate['schedule_fingerprint']}")
         checked.append(f"candidate {candidate['schedule_fingerprint']}")
@@ -159,6 +168,24 @@ def verify_tier1_joint(
     )
     if per_layer_result.get("evidence_valid") is not True:
         raise ValueError("Tier 1 joint verifier rejected the bound per-layer evidence")
+    per_layer_report = json.loads(
+        _project_path(report["reference"]["per_layer_report"]["path"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    selected_per_layer = _select_per_layer_dynamic_baseline(per_layer_report)
+    dynamic_selection = report["dynamic_baseline"]["selection_protocol"]
+    if (
+        dynamic_selection["source_schedule_fingerprint"]
+        != selected_per_layer["schedule_fingerprint"]
+        or dynamic_selection["source_schedule"] != selected_per_layer["schedule"]
+        or report["dynamic_baseline"]["artifact"] != selected_per_layer["artifact"]
+        or report["dynamic_baseline"]["quantization"]
+        != selected_per_layer["quantization"]
+    ):
+        raise ValueError(
+            "Tier 1 joint verifier dynamic baseline is not the bound per-layer optimum"
+        )
 
     immutable_receipt = report.get("immutable_snapshot")
     if immutable_receipt is None:
@@ -178,9 +205,49 @@ def verify_tier1_joint(
         verify_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="tier1-joint-", dir=verify_root) as directory:
             root = Path(directory)
+            anchor_replays: list[dict[str, Any]] = []
+            for anchor in report["same_runtime_anchors"]:
+                variant = anchor["variant_id"]
+                if variant == "FP16":
+                    anchor_path = config.source_path
+                    anchor_quant: dict[str, Any] = {
+                        "quant_type": "F16",
+                        "manual_override_count": 0,
+                        "source_reused": True,
+                    }
+                else:
+                    anchor_path = root / f"anchor-{variant.lower()}.gguf"
+                    anchor_quant = _quantize_uniform(config, variant, anchor_path)
+                if anchor_path.stat().st_size != anchor["artifact"]["bytes"]:
+                    raise ValueError(f"Tier 1 joint verifier rebuilt {variant} bytes changed")
+                if sha256_file(anchor_path) != anchor["artifact"]["sha256"]:
+                    raise ValueError(f"Tier 1 joint verifier rebuilt {variant} hash changed")
+                anchor_perplexity = _perplexity(config, anchor_path)
+                anchor_decode = _joint_bench(config, anchor_path)
+                _replay_metrics(
+                    recorded_perplexity=anchor["perplexity"],
+                    recorded_decode=anchor["runtime"]["decode"],
+                    replayed_perplexity=anchor_perplexity,
+                    replayed_decode=anchor_decode,
+                    tolerance=config.replay_relative_tolerance,
+                    label=f"{variant} anchor",
+                )
+                anchor_replays.append(
+                    {
+                        "variant_id": variant,
+                        "artifact": {
+                            "bytes": anchor_path.stat().st_size,
+                            "sha256": sha256_file(anchor_path),
+                        },
+                        "quantization": anchor_quant,
+                        "perplexity": anchor_perplexity,
+                        "decode": anchor_decode,
+                    }
+                )
+
             rebuilt_imatrix = root / "imatrix.gguf"
             imatrix_generation = _generate_imatrix(config, rebuilt_imatrix)
-            recorded_imatrix = report["dynamic_baseline"]["imatrix"]
+            recorded_imatrix = report["calibrated_baseline"]["imatrix"]
             if rebuilt_imatrix.stat().st_size != recorded_imatrix["bytes"]:
                 raise ValueError("Tier 1 joint verifier rebuilt imatrix byte count changed")
             if sha256_file(rebuilt_imatrix) != recorded_imatrix["sha256"]:
@@ -189,16 +256,37 @@ def verify_tier1_joint(
             if canonical_imatrix != config.imatrix_path:
                 raise ValueError("Tier 1 joint verifier imatrix path drifted from config")
 
-            dynamic_path = root / "dynamic.gguf"
-            dynamic_quant = _quantize_imatrix(
+            calibrated_path = root / "calibrated.gguf"
+            calibrated_quant = _quantize_imatrix(
                 config,
                 source=config.source_path,
                 # llama-quantize embeds the imatrix input path in GGUF metadata.
                 # The rebuilt file proved identical; use its canonical bound path
                 # so byte-for-byte replay includes the same provenance metadata.
                 imatrix=canonical_imatrix,
-                destination=dynamic_path,
+                destination=calibrated_path,
             )
+            recorded_calibrated = report["calibrated_baseline"]
+            if calibrated_path.stat().st_size != recorded_calibrated["artifact"]["bytes"]:
+                raise ValueError("Tier 1 joint verifier rebuilt calibrated byte count changed")
+            if sha256_file(calibrated_path) != recorded_calibrated["artifact"]["sha256"]:
+                raise ValueError("Tier 1 joint verifier rebuilt calibrated hash changed")
+            calibrated_perplexity = _perplexity(config, calibrated_path)
+            calibrated_decode = _joint_bench(config, calibrated_path)
+            _replay_metrics(
+                recorded_perplexity=recorded_calibrated["perplexity"],
+                recorded_decode=recorded_calibrated["runtime"]["decode"],
+                replayed_perplexity=calibrated_perplexity,
+                replayed_decode=calibrated_decode,
+                tolerance=config.replay_relative_tolerance,
+                label="calibrated baseline",
+            )
+
+            dynamic_schedule = PerLayerSchedule(
+                **report["dynamic_baseline"]["selection_protocol"]["source_schedule"]
+            )
+            dynamic_path = root / "dynamic-per-layer.gguf"
+            dynamic_quant = _quantize(config, dynamic_schedule, dynamic_path)
             recorded_dynamic = report["dynamic_baseline"]
             if dynamic_path.stat().st_size != recorded_dynamic["artifact"]["bytes"]:
                 raise ValueError("Tier 1 joint verifier rebuilt dynamic byte count changed")
@@ -266,10 +354,20 @@ def verify_tier1_joint(
             if replay_peak > report["acceptance"]["peak_ram_budget_bytes"]:
                 raise ValueError("Tier 1 joint verifier replay exceeded the RAM budget")
             replay_receipt = {
+                "same_runtime_anchors": anchor_replays,
                 "imatrix": {
                     "bytes": rebuilt_imatrix.stat().st_size,
                     "sha256": sha256_file(rebuilt_imatrix),
                     "generation": imatrix_generation,
+                },
+                "calibrated": {
+                    "artifact": {
+                        "bytes": calibrated_path.stat().st_size,
+                        "sha256": sha256_file(calibrated_path),
+                    },
+                    "quantization": calibrated_quant,
+                    "perplexity": calibrated_perplexity,
+                    "decode": calibrated_decode,
                 },
                 "dynamic": {
                     "artifact": {

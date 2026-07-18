@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from squeeze.baselines.manifest import canonical_json_bytes
-from squeeze.search.tier1_gguf import compute_candidate_fitness
+from squeeze.search.tier1_gguf import compute_candidate_fitness, GGUFSchedule
 from squeeze.search.tier1_gguf_report import _decode_protocol, _load_guard
 from squeeze.search.tier1_joint import build_joint_schedules, GGUFJointSchedule
 
@@ -131,14 +131,65 @@ def _decode(
     _decode_protocol(decode, f"joint {label}")
     if require_joint_steady_state and decode.get("decode_repetitions") != 100:
         raise ValueError(f"Tier 1 joint {label} is not a 100-repetition steady-state run")
+    if require_joint_steady_state:
+        runs = decode.get("stability_runs")
+        attempts = decode.get("measurement_attempts")
+        selected = decode.get("selected_pair_indices")
+        tolerance = decode.get("stability_relative_tolerance")
+        if (
+            not isinstance(runs, list)
+            or len(runs) not in (2, 3)
+            or attempts != len(runs)
+            or selected != [len(runs) - 2, len(runs) - 1]
+            or tolerance != 0.02
+        ):
+            raise ValueError(f"Tier 1 joint {label} stability protocol is invalid")
+        for index, session_value in enumerate(runs):
+            session = _mapping(session_value, f"{label} stability run {index}")
+            _finite(
+                session.get("decode_tok_per_s"),
+                f"{label} stability run {index} speed",
+                positive=True,
+            )
+            if session.get("decode_repetitions") != 100:
+                raise ValueError(f"Tier 1 joint {label} stability repetition count drifted")
+            _load_guard(
+                session.get("load_guard"),
+                f"joint {label} stability run {index}",
+            )
+            _decode_protocol(session, f"joint {label} stability run {index}")
+        left = runs[-2]["decode_tok_per_s"]
+        right = runs[-1]["decode_tok_per_s"]
+        spread = abs(left - right) / max(abs(left), abs(right))
+        _close(
+            decode.get("selected_pair_relative_spread"),
+            spread,
+            f"{label} stable-pair spread",
+        )
+        _close(
+            decode.get("decode_tok_per_s"),
+            (left + right) / 2.0,
+            f"{label} stable-pair mean speed",
+        )
+        if spread > tolerance:
+            raise ValueError(f"Tier 1 joint {label} stable pair exceeds 2%")
     return decode
 
 
-def _runtime(value: object, label: str) -> dict[str, Any]:
+def _runtime(
+    value: object,
+    label: str,
+    *,
+    require_joint_steady_state: bool = False,
+) -> dict[str, Any]:
     runtime = _mapping(value, f"{label} runtime")
     if runtime.get("engine") != "llama.cpp" or runtime.get("accepted") is not True:
         raise ValueError(f"Tier 1 joint {label} runtime is not a valid llama.cpp run")
-    _decode(runtime.get("decode"), label)
+    _decode(
+        runtime.get("decode"),
+        label,
+        require_joint_steady_state=require_joint_steady_state,
+    )
     peak = runtime.get("peak_process_tree_ram_bytes")
     if not isinstance(peak, int) or isinstance(peak, bool) or peak <= 0:
         raise ValueError(f"Tier 1 joint {label} peak RAM is invalid")
@@ -159,7 +210,7 @@ def _dominates(candidate: dict[str, Any], comparator: dict[str, Any]) -> bool:
 
 def validate_tier1_joint_report(report: dict[str, Any]) -> None:
     if (
-        report.get("schema_version") != 1
+        report.get("schema_version") != 2
         or report.get("milestone") != "M6-tier1-joint-kill-test"
     ):
         raise ValueError("Tier 1 joint report schema or milestone is invalid")
@@ -179,8 +230,11 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
     expected_identity = hashlib.sha256(canonical_json_bytes(components)).hexdigest()
     if provenance.get("evaluation_identity") != expected_identity:
         raise ValueError("Tier 1 joint evaluation identity does not recompute")
-    if not isinstance(provenance.get("git_commit"), str) or not provenance["git_commit"]:
-        raise ValueError("Tier 1 joint Git commit is missing")
+    evidence_commit = provenance.get("git_commit")
+    if not isinstance(evidence_commit, str) or re.fullmatch(
+        r"[0-9a-f]{40}", evidence_commit
+    ) is None:
+        raise ValueError("Tier 1 joint evidence Git commit is invalid")
     measurement_commit = provenance.get("measurement_git_commit")
     if not isinstance(measurement_commit, str) or re.fullmatch(
         r"[0-9a-f]{40}", measurement_commit
@@ -204,13 +258,63 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
     structural_report = _receipt(
         reference.get("structural_search_report"), "structural search report"
     )
-    reference_decode = _decode(reference.get("fp16_decode"), "FP16 reference")
+    reference_decode = _decode(
+        reference.get("fp16_decode"),
+        "FP16 reference",
+        require_joint_steady_state=True,
+    )
+    reference_perplexity = _perplexity(
+        reference.get("fp16_perplexity"),
+        "FP16 reference",
+    )
     reference_speed = _finite(
         reference_decode.get("decode_tok_per_s"), "FP16 speed", positive=True
     )
 
+    anchors = report.get("same_runtime_anchors")
+    if not isinstance(anchors, list) or [
+        anchor.get("variant_id") for anchor in anchors
+    ] != ["FP16", "Q8_0", "Q4_0", "Q4_K_M"]:
+        raise ValueError("Tier 1 joint same-runtime anchor set is incomplete")
+    anchor_by_id: dict[str, dict[str, Any]] = {}
+    for anchor in anchors:
+        variant = anchor["variant_id"]
+        artifact = _receipt(anchor.get("artifact"), f"{variant} anchor artifact")
+        quantization = _mapping(
+            anchor.get("quantization"), f"{variant} anchor quantization"
+        )
+        if variant == "FP16":
+            if (
+                artifact != source
+                or quantization
+                != {
+                    "quant_type": "F16",
+                    "manual_override_count": 0,
+                    "source_reused": True,
+                }
+            ):
+                raise ValueError("Tier 1 joint FP16 anchor is not the bound source")
+        elif (
+            quantization.get("quant_type") != variant
+            or quantization.get("manual_override_count") != 0
+        ):
+            raise ValueError(f"Tier 1 joint {variant} anchor quantization is invalid")
+        _perplexity(anchor.get("perplexity"), f"{variant} anchor")
+        _runtime(
+            anchor.get("runtime"),
+            f"{variant} anchor",
+            require_joint_steady_state=True,
+        )
+        anchor_by_id[variant] = anchor
+    if (
+        reference_decode != anchor_by_id["FP16"]["runtime"]["decode"]
+        or reference_perplexity != anchor_by_id["FP16"]["perplexity"]
+    ):
+        raise ValueError("Tier 1 joint FP16 reference is not bound to its anchor")
+
     comparators = report.get("same_runtime_uniform4")
-    if not isinstance(comparators, list) or len(comparators) != 2:
+    expected_comparators = [anchor_by_id["Q4_0"], anchor_by_id["Q4_K_M"]]
+    if not isinstance(comparators, list) or comparators != expected_comparators:
         raise ValueError("Tier 1 joint uniform-4 comparator set is incomplete")
     if {item.get("variant_id") for item in comparators} != {"Q4_0", "Q4_K_M"}:
         raise ValueError("Tier 1 joint uniform-4 comparator identities are invalid")
@@ -226,13 +330,17 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         ):
             raise ValueError("Tier 1 joint uniform-4 comparator quantization is invalid")
         _perplexity(comparator.get("perplexity"), f"{variant} comparator")
-        _runtime(comparator.get("runtime"), f"{variant} comparator")
+        _runtime(
+            comparator.get("runtime"),
+            f"{variant} comparator",
+            require_joint_steady_state=True,
+        )
 
-    dynamic = _mapping(report.get("dynamic_baseline"), "dynamic baseline")
-    if dynamic.get("method") != "llama.cpp-imatrix-calibrated-Q4_K_M":
-        raise ValueError("Tier 1 joint dynamic baseline method is invalid")
+    calibrated = _mapping(report.get("calibrated_baseline"), "calibrated baseline")
+    if calibrated.get("method") != "llama.cpp-imatrix-calibrated-Q4_K_M":
+        raise ValueError("Tier 1 joint calibrated baseline method is invalid")
     calibration = _mapping(
-        dynamic.get("calibration_protocol"), "dynamic calibration protocol"
+        calibrated.get("calibration_protocol"), "calibrated calibration protocol"
     )
     if (
         calibration.get("probe_sha256") != probe["sha256"]
@@ -240,20 +348,96 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         or calibration.get("context_tokens") != 512
         or calibration.get("process_output") is not True
     ):
-        raise ValueError("Tier 1 joint dynamic calibration protocol is invalid")
-    imatrix = _receipt(dynamic.get("imatrix"), "dynamic imatrix")
+        raise ValueError("Tier 1 joint calibrated protocol is invalid")
+    imatrix = _receipt(calibrated.get("imatrix"), "calibrated imatrix")
+    _receipt(calibrated.get("artifact"), "calibrated artifact")
+    calibrated_quant = _mapping(
+        calibrated.get("quantization"), "calibrated quantization"
+    )
+    if (
+        calibrated_quant.get("quant_type") != "Q4_K_M"
+        or calibrated_quant.get("imatrix_sha256") != imatrix["sha256"]
+        or calibrated_quant.get("manual_override_count") != 0
+    ):
+        raise ValueError("Tier 1 joint calibrated quantization receipt is invalid")
+    calibrated_ppl = _perplexity(
+        calibrated.get("perplexity"), "calibrated baseline"
+    )
+    calibrated_runtime = _runtime(
+        calibrated.get("runtime"),
+        "calibrated baseline",
+        require_joint_steady_state=True,
+    )
+    calibrated_decode = calibrated_runtime["decode"]
+
+    dynamic = _mapping(report.get("dynamic_baseline"), "dynamic baseline")
+    if (
+        dynamic.get("method") != "evopress-style-exhaustive-per-layer-GGUF"
+        or dynamic.get("equivalence_scope")
+        != "model-level non-uniform allocation proxy; not the EvoPress implementation"
+        or dynamic.get("selection_rationale")
+        != (
+            "exhaustive evaluation of all 12 protected-block allocations selects the "
+            "exact optimum inside the smallest deployable Tier-1 non-uniform GGUF family"
+        )
+    ):
+        raise ValueError("Tier 1 joint dynamic baseline scope is invalid")
+    dynamic_selection = _mapping(
+        dynamic.get("selection_protocol"), "dynamic selection protocol"
+    )
+    dynamic_schedule = GGUFSchedule(
+        **dict(_mapping(dynamic_selection.get("source_schedule"), "dynamic schedule"))
+    )
+    if (
+        dynamic_selection.get("candidate_count") != 12
+        or not isinstance(dynamic_selection.get("hard_gate_valid_count"), int)
+        or not 1 <= dynamic_selection["hard_gate_valid_count"] <= 12
+        or dynamic_selection.get("objective")
+        != "maximum-frozen-full-fitness-then-fingerprint"
+        or dynamic_selection.get("source_schedule_fingerprint")
+        != dynamic_schedule.fingerprint()
+    ):
+        raise ValueError("Tier 1 joint dynamic selection protocol is invalid")
+    feasibility = _mapping(
+        dynamic.get("evopress_feasibility"), "EvoPress feasibility"
+    )
+    remaining_budget = _finite(
+        feasibility.get("remaining_project_budget_gib"),
+        "remaining project budget",
+        positive=True,
+    )
+    if (
+        feasibility.get("official_repository")
+        != "https://github.com/IST-DASLab/EvoPress"
+        or feasibility.get("official_paper") != "https://arxiv.org/abs/2410.14649"
+        or feasibility.get("official_calibration_tokens") != 8_000_000
+        or feasibility.get("official_database_storage_gb_range") != [100, 200]
+        or feasibility.get("official_database_min_gib")
+        != 100_000_000_000 / (1024**3)
+        or remaining_budget >= feasibility["official_database_min_gib"]
+        or feasibility.get("direct_reproduction_excluded") is not True
+        or feasibility.get("reason")
+        != (
+            "the official 100-200 GB quantization database exceeds the "
+            "remaining frozen 100 GiB project budget"
+        )
+    ):
+        raise ValueError("Tier 1 joint EvoPress feasibility claim is invalid")
     _receipt(dynamic.get("artifact"), "dynamic artifact")
     dynamic_quant = _mapping(dynamic.get("quantization"), "dynamic quantization")
     if (
-        dynamic_quant.get("quant_type") != "Q4_K_M"
-        or dynamic_quant.get("imatrix_sha256") != imatrix["sha256"]
-        or dynamic_quant.get("manual_override_count") != 0
+        dynamic_quant.get("manual_override_count") != 4
+        or dynamic_quant.get("protected_block_marker")
+        != f"blk.{dynamic_schedule.protected_block}."
     ):
         raise ValueError("Tier 1 joint dynamic quantization receipt is invalid")
     dynamic_ppl = _perplexity(dynamic.get("perplexity"), "dynamic baseline")
-    dynamic_runtime = _runtime(dynamic.get("runtime"), "dynamic baseline")
+    dynamic_runtime = _runtime(
+        dynamic.get("runtime"),
+        "dynamic baseline",
+        require_joint_steady_state=True,
+    )
     dynamic_decode = dynamic_runtime["decode"]
-    _decode(dynamic_decode, "dynamic baseline", require_joint_steady_state=True)
 
     expected_components = {
         "config": provenance["config_snapshot"],
@@ -264,7 +448,9 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         "per_layer_report": per_layer_report,
         "structural_search_report": structural_report,
         "toolchain_receipts": tool_receipts,
+        "same_runtime_anchors": anchors,
         "same_runtime_uniform4": comparators,
+        "calibrated_baseline": calibrated,
         "dynamic_baseline": dynamic,
     }
     for key in expected_components:
@@ -304,6 +490,7 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
     prune_hashes: set[str] = set()
     eligible: list[dict[str, Any]] = []
     research_eligible: list[dict[str, Any]] = []
+    calibrated_eligible: list[dict[str, Any]] = []
     for candidate_value in candidates:
         candidate = _mapping(candidate_value, "candidate")
         payload = dict(_mapping(candidate.get("schedule"), "schedule"))
@@ -429,10 +616,24 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         )
         if candidate.get("matches_or_beats_dynamic_baseline") is not dynamic_value:
             raise ValueError("Tier 1 joint dynamic-baseline claim does not recompute")
+        calibrated_value = (
+            artifact["bytes"] <= calibrated["artifact"]["bytes"]
+            and kl <= calibrated_ppl["kl_divergence"]
+            and speed >= calibrated_decode["decode_tok_per_s"]
+            and (
+                artifact["bytes"] < calibrated["artifact"]["bytes"]
+                or kl < calibrated_ppl["kl_divergence"]
+                or speed > calibrated_decode["decode_tok_per_s"]
+            )
+        )
+        if candidate.get("matches_or_beats_calibrated_baseline") is not calibrated_value:
+            raise ValueError("Tier 1 joint calibrated-baseline claim does not recompute")
         if dominates and not recomputed["hard_rejected"]:
             eligible.append(candidate)
             if dynamic_value:
                 research_eligible.append(candidate)
+            if calibrated_value:
+                calibrated_eligible.append(candidate)
 
     if fingerprints != set(expected_schedules):
         raise ValueError("Tier 1 joint search did not cover every physical drop choice")
@@ -452,6 +653,10 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         "passed" if research_eligible else "failed"
     ):
         raise ValueError("Tier 1 joint dynamic-baseline status does not recompute")
+    if acceptance.get("calibrated_baseline_status") != (
+        "passed" if calibrated_eligible else "failed"
+    ):
+        raise ValueError("Tier 1 joint calibrated-baseline status does not recompute")
     if acceptance.get("highest_risk_assumption_status") != (
         "supported" if research_eligible else "failed"
     ):

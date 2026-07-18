@@ -256,7 +256,7 @@ def test_gguf_report_preserves_valid_gate_failure_without_a_champion() -> None:
             lambda report: report["candidates"][0]["runtime"]["decode"][
                 "load_guard"
             ].update({"cooldown_seconds": 0.0}),
-            "cooldown is too short",
+            "cooldown drifted",
         ),
         (
             lambda report: report["candidates"][0]["runtime"]["decode"].update(

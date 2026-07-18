@@ -4,7 +4,7 @@ import hashlib
 import pytest
 
 from squeeze.baselines.manifest import canonical_json_bytes
-from squeeze.search.tier1_gguf import compute_candidate_fitness
+from squeeze.search.tier1_gguf import compute_candidate_fitness, GGUFSchedule
 from squeeze.search.tier1_joint import build_joint_schedules
 from squeeze.search.tier1_joint_report import _perplexity as validate_perplexity
 from squeeze.search.tier1_joint_report import validate_tier1_joint_report
@@ -33,7 +33,7 @@ def _load_guard() -> dict:
 
 
 def _decode(speed: float) -> dict:
-    return {
+    session = {
         "decode_tok_per_s": speed,
         "decode_tokens": 128,
         "peak_process_tree_ram_bytes": 500_000_000,
@@ -44,6 +44,14 @@ def _decode(speed: float) -> dict:
         "cpu_affinity": [0, 2, 4, 6, 8, 10],
         "priority_class": "high",
         "decode_repetitions": 100,
+    }
+    return {
+        **session,
+        "stability_runs": [deepcopy(session), deepcopy(session)],
+        "selected_pair_indices": [0, 1],
+        "selected_pair_relative_spread": 0.0,
+        "stability_relative_tolerance": 0.02,
+        "measurement_attempts": 2,
     }
 
 
@@ -84,21 +92,33 @@ def _report() -> dict:
         name: _receipt(f"tools/{name}.exe", 1_000)
         for name in ("binary_archive", "source_archive", "quantizer", "perplexity", "bench", "imatrix")
     }
-    comparators = [
-        {
-            "variant_id": variant,
-            "artifact": _receipt(f"artifacts/{variant}.gguf", size),
-            "quantization": {"quant_type": variant, "manual_override_count": 0},
-            "perplexity": _perplexity(ppl=ppl, kl=kl),
-            "runtime": _runtime(speed),
-        }
-        for variant, size, ppl, kl, speed in (
-            ("Q4_0", 150_000_000, 150.0, 0.20, 330.0),
-            ("Q4_K_M", 160_000_000, 130.0, 0.10, 300.0),
+    anchors = []
+    for variant, size, ppl, kl, speed in (
+        ("FP16", source["bytes"], 100.0, 0.0, 250.0),
+        ("Q8_0", 200_000_000, 102.0, 0.01, 275.0),
+        ("Q4_0", 150_000_000, 150.0, 0.20, 330.0),
+        ("Q4_K_M", 160_000_000, 130.0, 0.10, 300.0),
+    ):
+        quantization = (
+            {"quant_type": "F16", "manual_override_count": 0, "source_reused": True}
+            if variant == "FP16"
+            else {"quant_type": variant, "manual_override_count": 0}
         )
-    ]
+        anchors.append(
+            {
+                "variant_id": variant,
+                "artifact": source if variant == "FP16" else _receipt(
+                    f"artifacts/{variant}.gguf", size
+                ),
+                "quantization": quantization,
+                "perplexity": _perplexity(ppl=ppl, kl=kl),
+                "runtime": _runtime(speed),
+            }
+        )
+    anchor_by_id = {anchor["variant_id"]: anchor for anchor in anchors}
+    comparators = [anchor_by_id["Q4_0"], anchor_by_id["Q4_K_M"]]
     imatrix = _receipt("artifacts/imatrix.gguf", 50_000)
-    dynamic = {
+    calibrated = {
         "method": "llama.cpp-imatrix-calibrated-Q4_K_M",
         "calibration_protocol": {
             "probe_sha256": probe["sha256"],
@@ -112,6 +132,50 @@ def _report() -> dict:
             "quant_type": "Q4_K_M",
             "imatrix_sha256": imatrix["sha256"],
             "manual_override_count": 0,
+        },
+        "perplexity": _perplexity(ppl=108.0, kl=0.06),
+        "runtime": _runtime(290.0),
+    }
+    dynamic_schedule = {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 8,
+        "protected_quant": "q8_0",
+    }
+    dynamic_fingerprint = GGUFSchedule(**dynamic_schedule).fingerprint()
+    dynamic = {
+        "method": "evopress-style-exhaustive-per-layer-GGUF",
+        "equivalence_scope": (
+            "model-level non-uniform allocation proxy; not the EvoPress implementation"
+        ),
+        "selection_rationale": (
+            "exhaustive evaluation of all 12 protected-block allocations selects the "
+            "exact optimum inside the smallest deployable Tier-1 non-uniform GGUF family"
+        ),
+        "selection_protocol": {
+            "candidate_count": 12,
+            "hard_gate_valid_count": 4,
+            "objective": "maximum-frozen-full-fitness-then-fingerprint",
+            "source_schedule_fingerprint": dynamic_fingerprint,
+            "source_schedule": dynamic_schedule,
+        },
+        "evopress_feasibility": {
+            "official_repository": "https://github.com/IST-DASLab/EvoPress",
+            "official_paper": "https://arxiv.org/abs/2410.14649",
+            "official_calibration_tokens": 8_000_000,
+            "official_database_storage_gb_range": [100, 200],
+            "official_database_min_gib": 100_000_000_000 / (1024**3),
+            "remaining_project_budget_gib": 60.0,
+            "direct_reproduction_excluded": True,
+            "reason": (
+                "the official 100-200 GB quantization database exceeds the "
+                "remaining frozen 100 GiB project budget"
+            ),
+        },
+        "artifact": _receipt("artifacts/dynamic-per-layer.gguf", 145_000_000),
+        "quantization": {
+            "manual_override_count": 4,
+            "protected_block_marker": "blk.8.",
         },
         "perplexity": _perplexity(ppl=108.0, kl=0.06),
         "runtime": _runtime(290.0),
@@ -164,6 +228,7 @@ def _report() -> dict:
                 "full_fitness": fitness,
                 "dominates_same_runtime_uniform4": ["Q4_0", "Q4_K_M"],
                 "matches_or_beats_dynamic_baseline": True,
+                "matches_or_beats_calibrated_baseline": True,
             }
         )
     identity_components = {
@@ -175,7 +240,9 @@ def _report() -> dict:
         "per_layer_report": per_layer_report,
         "structural_search_report": structural,
         "toolchain_receipts": toolchain,
+        "same_runtime_anchors": anchors,
         "same_runtime_uniform4": comparators,
+        "calibrated_baseline": calibrated,
         "dynamic_baseline": dynamic,
     }
     eligible = sorted(item["schedule_fingerprint"] for item in candidates)
@@ -184,7 +251,7 @@ def _report() -> dict:
         key=lambda item: (item["full_fitness"]["fitness"], item["schedule_fingerprint"]),
     )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "milestone": "M6-tier1-joint-kill-test",
         "status": "accepted",
         "model": {
@@ -200,7 +267,7 @@ def _report() -> dict:
             "evaluation_identity": hashlib.sha256(
                 canonical_json_bytes(identity_components)
             ).hexdigest(),
-            "git_commit": "commit",
+            "git_commit": "2" * 40,
             "measurement_git_commit": "1" * 40,
             "seed": 20260718,
         },
@@ -211,9 +278,12 @@ def _report() -> dict:
             "base_logits": logits,
             "per_layer_report": per_layer_report,
             "structural_search_report": structural,
-            "fp16_decode": _decode(250.0),
+            "fp16_decode": anchor_by_id["FP16"]["runtime"]["decode"],
+            "fp16_perplexity": anchor_by_id["FP16"]["perplexity"],
         },
+        "same_runtime_anchors": anchors,
         "same_runtime_uniform4": comparators,
+        "calibrated_baseline": calibrated,
         "dynamic_baseline": dynamic,
         "search": {
             "method": "exhaustive-physical-drop-plus-protected-precision",
@@ -231,6 +301,7 @@ def _report() -> dict:
             "peak_ram_budget_bytes": 8_589_934_592,
             "uniform_frontier_status": "passed",
             "dynamic_baseline_status": "passed",
+            "calibrated_baseline_status": "passed",
             "highest_risk_assumption_status": "supported",
             "failure_reason": None,
         },
@@ -299,6 +370,7 @@ def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
             "research_value_candidate_fingerprints": [],
             "uniform_frontier_status": "failed",
             "dynamic_baseline_status": "failed",
+            "calibrated_baseline_status": "failed",
             "highest_risk_assumption_status": "failed",
             "failure_reason": "no hard-gate-valid joint candidate dominated a uniform-4 comparator",
         }
@@ -338,6 +410,24 @@ def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
                 {"decode_repetitions": 11}
             ),
             "100-repetition steady-state",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"].update(
+                {"cpu_affinity": [0, 1, 2, 3, 4, 5]}
+            ),
+            "CPU affinity drifted",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"][
+                "load_guard"
+            ].update({"max_background_cpu_percent": 99.0}),
+            "clean-load threshold drifted",
+        ),
+        (
+            lambda report: report["provenance"].update(
+                {"git_commit": "not-a-commit"}
+            ),
+            "evidence Git commit is invalid",
         ),
         (
             lambda report: report["candidates"][0]["perplexity"].update(

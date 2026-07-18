@@ -60,25 +60,37 @@ def _load_guard(value: object, label: str) -> dict[str, Any]:
         f"{label} clean-load threshold",
     )
     samples_required = guard.get("samples_required")
+    interval = _finite(
+        guard.get("sample_interval_seconds"),
+        f"{label} clean-load sample interval",
+    )
+    timeout = _finite(
+        guard.get("wait_timeout_seconds"),
+        f"{label} clean-load timeout",
+    )
     window = guard.get("accepted_window_percent")
-    if not isinstance(samples_required, int) or samples_required <= 0:
-        raise ValueError(f"GGUF Tier 1 {label} clean-load sample count is invalid")
+    if threshold != 10.0:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load threshold drifted")
+    if samples_required != 3:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load sample count drifted")
+    if interval != 1.0:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load sample interval drifted")
+    if timeout != 120.0:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load timeout drifted")
     if not isinstance(window, list) or len(window) != samples_required:
         raise ValueError(f"GGUF Tier 1 {label} clean-load window is invalid")
     if any(_finite(item, f"{label} CPU sample") > threshold for item in window):
         raise ValueError(f"GGUF Tier 1 {label} clean-load window exceeds its threshold")
     cooldown = _finite(guard.get("cooldown_seconds"), f"{label} cooldown")
-    if cooldown < 30.0:
-        raise ValueError(f"GGUF Tier 1 {label} cooldown is too short")
+    if cooldown != 30.0:
+        raise ValueError(f"GGUF Tier 1 {label} cooldown drifted")
     return guard
 
 
 def _decode_protocol(value: dict[str, Any], label: str) -> None:
     affinity = value.get("cpu_affinity")
-    if not isinstance(affinity, list) or len(affinity) <= 0:
-        raise ValueError(f"GGUF Tier 1 {label} CPU affinity is missing")
-    if any(not isinstance(cpu, int) or isinstance(cpu, bool) or cpu < 0 for cpu in affinity):
-        raise ValueError(f"GGUF Tier 1 {label} CPU affinity is invalid")
+    if affinity != [0, 2, 4, 6, 8, 10]:
+        raise ValueError(f"GGUF Tier 1 {label} CPU affinity drifted")
     if value.get("priority_class") != "high":
         raise ValueError(f"GGUF Tier 1 {label} process priority is not high")
 
