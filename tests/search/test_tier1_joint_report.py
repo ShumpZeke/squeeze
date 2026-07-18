@@ -237,6 +237,26 @@ def test_joint_report_recomputes_uniform_and_dynamic_acceptance() -> None:
     validate_tier1_joint_report(_report())
 
 
+def test_joint_report_accepts_llama_cpp_display_rounding() -> None:
+    report = _report()
+    metrics = report["same_runtime_uniform4"][0]["perplexity"]
+    metrics.update(
+        {
+            "perplexity": 127.705219,
+            "reference_perplexity": 90.636109,
+            "perplexity_ratio": 1.408988,
+            "perplexity_degradation_percent": 40.8988,
+        }
+    )
+    components = report["provenance"]["evaluation_identity_components"]
+    components["same_runtime_uniform4"] = report["same_runtime_uniform4"]
+    report["provenance"]["evaluation_identity"] = hashlib.sha256(
+        canonical_json_bytes(components)
+    ).hexdigest()
+
+    validate_tier1_joint_report(report)
+
+
 def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
     report = _report()
     for comparator in report["same_runtime_uniform4"]:
@@ -284,6 +304,12 @@ def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
                 {"priority_class": "default"}
             ),
             "process priority",
+        ),
+        (
+            lambda report: report["candidates"][0]["perplexity"].update(
+                {"perplexity_ratio": 99.0}
+            ),
+            "rounded tool output",
         ),
         (
             lambda report: report["provenance"]["evaluation_identity_components"].pop(

@@ -1,6 +1,10 @@
 import pytest
 
 from squeeze.search.tier1_joint import GGUFJointSchedule, build_joint_schedules
+from squeeze.search.tier1_joint_pipeline import (
+    _load_measurement_cache,
+    _write_measurement_cache,
+)
 
 
 def test_joint_schedule_covers_every_drop_and_remaps_protection() -> None:
@@ -19,3 +23,25 @@ def test_joint_schedule_covers_every_drop_and_remaps_protection() -> None:
 def test_joint_schedule_rejects_protecting_the_dropped_block() -> None:
     with pytest.raises(ValueError, match="same block"):
         GGUFJointSchedule("Q4_K_M", "q6_k", 8, "q8_0", 8)
+
+
+def test_joint_measurement_cache_is_atomic_and_identity_bound(tmp_path) -> None:
+    path = tmp_path / "measurement.json"
+    identity = {"commit": "abc", "schedule": {"drop": 3}}
+    measurement = {"artifact": {"bytes": 123}, "speed": 42.0}
+
+    _write_measurement_cache(
+        path,
+        identity_components=identity,
+        measurement=measurement,
+    )
+
+    assert _load_measurement_cache(path, identity_components=identity) == measurement
+    assert _load_measurement_cache(
+        path,
+        identity_components={"commit": "changed"},
+    ) is None
+    assert not path.with_suffix(".tmp").exists()
+
+    path.write_text(path.read_text(encoding="utf-8").replace("42.0", "99.0"), encoding="utf-8")
+    assert _load_measurement_cache(path, identity_components=identity) is None

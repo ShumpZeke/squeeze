@@ -36,6 +36,70 @@ def _temporary_gguf(destination: Path, label: str) -> Path:
     return destination.parent / f".{destination.stem}.{label}.{os.getpid()}.tmp.gguf"
 
 
+def _measurement_identity(components: dict[str, Any]) -> str:
+    return hashlib.sha256(canonical_json_bytes(components)).hexdigest()
+
+
+def _load_measurement_cache(
+    path: Path,
+    *,
+    identity_components: dict[str, Any],
+) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    expected = _measurement_identity(identity_components)
+    measurement = payload.get("measurement")
+    if (
+        payload.get("schema_version") != 1
+        or payload.get("identity_components") != identity_components
+        or payload.get("identity") != expected
+        or not isinstance(measurement, dict)
+        or payload.get("measurement_sha256")
+        != hashlib.sha256(canonical_json_bytes(measurement)).hexdigest()
+    ):
+        return None
+    return measurement
+
+
+def _write_measurement_cache(
+    path: Path,
+    *,
+    identity_components: dict[str, Any],
+    measurement: dict[str, Any],
+) -> None:
+    write_json_atomic(
+        path,
+        {
+            "schema_version": 1,
+            "identity_components": identity_components,
+            "identity": _measurement_identity(identity_components),
+            "measurement_sha256": hashlib.sha256(
+                canonical_json_bytes(measurement)
+            ).hexdigest(),
+            "measurement": measurement,
+        },
+    )
+
+
+def _artifact_matches(receipt: object) -> bool:
+    if not isinstance(receipt, dict):
+        return False
+    try:
+        path = (PROJECT_ROOT / receipt["path"]).resolve()
+        path.relative_to(PROJECT_ROOT)
+        return (
+            path.is_file()
+            and path.stat().st_size == receipt["bytes"]
+            and sha256_file(path) == receipt["sha256"]
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
 def _generate_imatrix(config: GGUFConfig, destination: Path) -> dict[str, Any]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = _temporary_gguf(destination, "imatrix")
@@ -343,42 +407,77 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
     }
     comparators = per_layer["same_runtime_uniform4"]["comparators"]
     reference_decode = per_layer["reference"]["fp16_decode"]
-
-    print("Tier 1 joint: generating the fixed-probe importance matrix", flush=True)
-    imatrix_generation = _generate_imatrix(config, config.imatrix_path)
-    imatrix_receipt = _receipt(config.imatrix_path)
-    dynamic_path = config.joint_root / "dynamic" / "q4_k_m-imatrix.gguf"
-    print("Tier 1 joint: measuring imatrix-calibrated Q4_K_M", flush=True)
-    dynamic_quant = _quantize_imatrix(
-        config,
-        source=config.source_path,
-        imatrix=config.imatrix_path,
-        destination=dynamic_path,
-    )
-    dynamic_artifact = _receipt(dynamic_path)
-    dynamic_perplexity = _perplexity(config, dynamic_path)
-    dynamic_decode = _bench(config, dynamic_path)
-    dynamic_runtime = _runtime(
-        config,
-        perplexity=dynamic_perplexity,
-        decode=dynamic_decode,
-        quantization_valid=True,
-    )
-    dynamic = {
-        "method": "llama.cpp-imatrix-calibrated-Q4_K_M",
-        "calibration_protocol": {
-            "probe_sha256": receipts["probe"]["sha256"],
-            "chunks": config.chunks,
-            "context_tokens": config.context_tokens,
-            "process_output": True,
-            "generation": imatrix_generation,
+    implementation_commit = _git_commit()
+    measurement_dependencies = {
+        "git_commit": implementation_commit,
+        "config": config.snapshot(),
+        "source_fp16": receipts["source"],
+        "probe": receipts["probe"],
+        "base_logits": receipts["base_logits"],
+        "per_layer_report": receipts["per_layer_report"],
+        "structural_search_report": receipts["structural_report"],
+        "toolchain": {
+            name: receipts[name]
+            for name in ("quantizer", "perplexity", "bench", "imatrix")
         },
-        "imatrix": imatrix_receipt,
-        "artifact": dynamic_artifact,
-        "quantization": dynamic_quant,
-        "perplexity": dynamic_perplexity,
-        "runtime": dynamic_runtime,
     }
+
+    dynamic_path = config.joint_root / "dynamic" / "q4_k_m-imatrix.gguf"
+    dynamic_cache_path = config.joint_root / "cache" / "dynamic.json"
+    dynamic_identity = {**measurement_dependencies, "kind": "dynamic-imatrix-Q4_K_M"}
+    dynamic = _load_measurement_cache(
+        dynamic_cache_path,
+        identity_components=dynamic_identity,
+    )
+    if (
+        dynamic is None
+        or not _artifact_matches(dynamic.get("imatrix"))
+        or not _artifact_matches(dynamic.get("artifact"))
+    ):
+        print("Tier 1 joint: generating the fixed-probe importance matrix", flush=True)
+        imatrix_generation = _generate_imatrix(config, config.imatrix_path)
+        imatrix_receipt = _receipt(config.imatrix_path)
+        print("Tier 1 joint: measuring imatrix-calibrated Q4_K_M", flush=True)
+        dynamic_quant = _quantize_imatrix(
+            config,
+            source=config.source_path,
+            imatrix=config.imatrix_path,
+            destination=dynamic_path,
+        )
+        dynamic_artifact = _receipt(dynamic_path)
+        dynamic_perplexity = _perplexity(config, dynamic_path)
+        dynamic_decode = _bench(config, dynamic_path)
+        dynamic_runtime = _runtime(
+            config,
+            perplexity=dynamic_perplexity,
+            decode=dynamic_decode,
+            quantization_valid=True,
+        )
+        dynamic = {
+            "method": "llama.cpp-imatrix-calibrated-Q4_K_M",
+            "calibration_protocol": {
+                "probe_sha256": receipts["probe"]["sha256"],
+                "chunks": config.chunks,
+                "context_tokens": config.context_tokens,
+                "process_output": True,
+                "generation": imatrix_generation,
+            },
+            "imatrix": imatrix_receipt,
+            "artifact": dynamic_artifact,
+            "quantization": dynamic_quant,
+            "perplexity": dynamic_perplexity,
+            "runtime": dynamic_runtime,
+        }
+        _write_measurement_cache(
+            dynamic_cache_path,
+            identity_components=dynamic_identity,
+            measurement=dynamic,
+        )
+    else:
+        print("Tier 1 joint: resuming cached dynamic measurement", flush=True)
+    dynamic_artifact = dynamic["artifact"]
+    dynamic_perplexity = dynamic["perplexity"]
+    dynamic_decode = dynamic["runtime"]["decode"]
     print(
         f"  bytes={dynamic_artifact['bytes']} KL={dynamic_perplexity['kl_divergence']:.6f} "
         f"dPPL={dynamic_perplexity['perplexity_degradation_percent']:.3f}% "
@@ -403,51 +502,75 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
                 f"as remapped block {schedule.remapped_protected_block}",
                 flush=True,
             )
-            prune_receipt = write_pruned_fp16_gguf(
-                config.source_path,
-                pruned_path,
-                dropped_block=schedule.dropped_block,
-            )
-            prune_transform = {
-                key: value for key, value in prune_receipt.items() if key != "path"
-            }
-            quantization = _quantize_joint(
-                config,
-                schedule=schedule,
-                source=pruned_path,
-                destination=model_path,
-            )
-            artifact = _receipt(model_path)
-            perplexity = _perplexity(config, model_path)
-            decode = _bench(config, model_path)
-            runtime = _runtime(
-                config,
-                perplexity=perplexity,
-                decode=decode,
-                quantization_valid=quantization["manual_override_count"] == 4,
-            )
-            fitness = compute_candidate_fitness(
-                source_bytes=receipts["source"]["bytes"],
-                artifact_bytes=artifact["bytes"],
-                candidate_tok_per_s=decode["decode_tok_per_s"],
-                reference_tok_per_s=reference_decode["decode_tok_per_s"],
-                kl_divergence=perplexity["kl_divergence"],
-                candidate_perplexity=perplexity["perplexity"],
-                reference_perplexity=perplexity["reference_perplexity"],
-                peak_ram_bytes=runtime["peak_process_tree_ram_bytes"],
-                max_peak_ram_bytes=config.max_peak_ram_bytes,
-                runtime_valid=runtime["accepted"],
-            )
-            candidate = {
+            candidate_identity = {
+                **measurement_dependencies,
+                "kind": "physical-drop-plus-protected-precision",
                 "schedule": schedule.canonical_dict(),
-                "schedule_fingerprint": fingerprint,
-                "artifact": artifact,
-                "prune_transform": prune_transform,
-                "quantization": quantization,
-                "perplexity": perplexity,
-                "runtime": runtime,
-                "full_fitness": fitness,
             }
+            candidate_cache_path = (
+                config.joint_root / "cache" / "candidates" / f"{fingerprint}.json"
+            )
+            candidate = _load_measurement_cache(
+                candidate_cache_path,
+                identity_components=candidate_identity,
+            )
+            if candidate is None or not _artifact_matches(candidate.get("artifact")):
+                prune_receipt = write_pruned_fp16_gguf(
+                    config.source_path,
+                    pruned_path,
+                    dropped_block=schedule.dropped_block,
+                )
+                prune_transform = {
+                    key: value for key, value in prune_receipt.items() if key != "path"
+                }
+                quantization = _quantize_joint(
+                    config,
+                    schedule=schedule,
+                    source=pruned_path,
+                    destination=model_path,
+                )
+                artifact = _receipt(model_path)
+                perplexity = _perplexity(config, model_path)
+                decode = _bench(config, model_path)
+                runtime = _runtime(
+                    config,
+                    perplexity=perplexity,
+                    decode=decode,
+                    quantization_valid=quantization["manual_override_count"] == 4,
+                )
+                fitness = compute_candidate_fitness(
+                    source_bytes=receipts["source"]["bytes"],
+                    artifact_bytes=artifact["bytes"],
+                    candidate_tok_per_s=decode["decode_tok_per_s"],
+                    reference_tok_per_s=reference_decode["decode_tok_per_s"],
+                    kl_divergence=perplexity["kl_divergence"],
+                    candidate_perplexity=perplexity["perplexity"],
+                    reference_perplexity=perplexity["reference_perplexity"],
+                    peak_ram_bytes=runtime["peak_process_tree_ram_bytes"],
+                    max_peak_ram_bytes=config.max_peak_ram_bytes,
+                    runtime_valid=runtime["accepted"],
+                )
+                candidate = {
+                    "schedule": schedule.canonical_dict(),
+                    "schedule_fingerprint": fingerprint,
+                    "artifact": artifact,
+                    "prune_transform": prune_transform,
+                    "quantization": quantization,
+                    "perplexity": perplexity,
+                    "runtime": runtime,
+                    "full_fitness": fitness,
+                }
+                _write_measurement_cache(
+                    candidate_cache_path,
+                    identity_components=candidate_identity,
+                    measurement=candidate,
+                )
+            else:
+                artifact = candidate["artifact"]
+                perplexity = candidate["perplexity"]
+                decode = candidate["runtime"]["decode"]
+                fitness = candidate["full_fitness"]
+                print("  resumed content-addressed measurement cache", flush=True)
             candidate["dominates_same_runtime_uniform4"] = sorted(
                 comparator["variant_id"]
                 for comparator in comparators

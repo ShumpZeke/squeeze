@@ -63,6 +63,22 @@ def _close(left: object, right: object, label: str) -> None:
         raise ValueError(f"Tier 1 joint {label} does not recompute")
 
 
+def _display_close(
+    left: object,
+    right: object,
+    label: str,
+    *,
+    absolute_tolerance: float,
+) -> None:
+    if not math.isclose(
+        _finite(left, label),
+        _finite(right, f"recomputed {label}"),
+        rel_tol=0.0,
+        abs_tol=absolute_tolerance,
+    ):
+        raise ValueError(f"Tier 1 joint {label} does not match rounded tool output")
+
+
 def _perplexity(value: object, label: str) -> dict[str, Any]:
     metrics = _mapping(value, f"{label} perplexity")
     ppl = _finite(metrics.get("perplexity"), f"{label} PPL", positive=True)
@@ -75,11 +91,19 @@ def _perplexity(value: object, label: str) -> dict[str, Any]:
     if kl < 0:
         raise ValueError(f"Tier 1 joint {label} KL is negative")
     expected_ratio = ppl / reference
-    _close(metrics.get("perplexity_ratio"), expected_ratio, f"{label} PPL ratio")
-    _close(
+    # llama-perplexity prints ratio to six decimals and dPPL to four decimals.
+    # The raw PPL pair remains authoritative for fitness recomputation.
+    _display_close(
+        metrics.get("perplexity_ratio"),
+        expected_ratio,
+        f"{label} PPL ratio",
+        absolute_tolerance=5e-7,
+    )
+    _display_close(
         metrics.get("perplexity_degradation_percent"),
         (expected_ratio - 1.0) * 100.0,
         f"{label} PPL degradation",
+        absolute_tolerance=5e-5,
     )
     return metrics
 
