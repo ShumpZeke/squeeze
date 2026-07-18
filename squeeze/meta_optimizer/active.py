@@ -51,21 +51,33 @@ def compare_active_results(
     learned_fitness: Sequence[float],
     matched_random_fitness: Sequence[float],
     historical_local_llm_fitness: float,
+    prior_active_random_fitness: Sequence[float] = (),
 ) -> dict[str, object]:
     learned = _finite(learned_fitness, name="learned_fitness")
     random = _finite(matched_random_fitness, name="matched_random_fitness")
     local_llm = float(historical_local_llm_fitness)
     if not math.isfinite(local_llm):
         raise ValueError("historical_local_llm_fitness must be finite")
+    prior_random = tuple(float(value) for value in prior_active_random_fitness)
+    if any(not math.isfinite(value) for value in prior_random):
+        raise ValueError("prior_active_random_fitness must contain finite values")
     learned_best = max(learned)
     random_best = max(random)
-    accepted = learned_best > random_best and learned_best > local_llm
+    prior_random_best = max(prior_random) if prior_random else None
+    strongest_baseline = max(
+        random_best,
+        local_llm,
+        prior_random_best if prior_random_best is not None else -math.inf,
+    )
+    accepted = learned_best > strongest_baseline
     return {
         "accepted": accepted,
         "status": "learned-beats-baselines" if accepted else "bootstrap-no-strict-win",
         "learned_best_fitness": learned_best,
         "matched_random_best_fitness": random_best,
         "historical_local_llm_best_fitness": local_llm,
+        "prior_active_random_best_fitness": prior_random_best,
+        "strongest_baseline_fitness": strongest_baseline,
         "learned_minus_random": learned_best - random_best,
         "learned_minus_local_llm": learned_best - local_llm,
     }
@@ -86,6 +98,7 @@ def run_active_evaluation(
     dataset_path: Path,
     manifest_path: Path,
     ensemble_run_dirs: Sequence[Path],
+    prior_active_report_paths: Sequence[Path],
     output_path: Path,
     learned_budget: int,
     random_budget: int,
@@ -98,6 +111,7 @@ def run_active_evaluation(
     manifest_path = _inside_project(manifest_path)
     output_path = _inside_project(output_path)
     run_dirs = tuple(_inside_project(path) for path in ensemble_run_dirs)
+    prior_paths = tuple(_inside_project(path) for path in prior_active_report_paths)
     before_disk = _disk_guardrail()
     config = load_tier1_config(config_path)
     source_report = json.loads(source_report_path.read_text(encoding="utf-8"))
@@ -127,6 +141,17 @@ def run_active_evaluation(
         manifest_path=manifest_path,
         device="cpu",
     )
+    existing_fingerprints.update(
+        str(row.get("action", {}).get("schedule_fingerprint") or "")
+        for row in scorer.data.rows
+    )
+    prior_reports = [json.loads(path.read_text(encoding="utf-8")) for path in prior_paths]
+    prior_random_fitness: list[float] = []
+    for prior_report in prior_reports:
+        for evaluation in prior_report.get("evaluations", []):
+            existing_fingerprints.add(str(evaluation["schedule_fingerprint"]))
+            if evaluation.get("arm") == "matched-random":
+                prior_random_fitness.append(float(evaluation["metrics"]["fitness"]))
     selection = select_active_candidates(
         parents=parents,
         scorer=scorer,
@@ -245,6 +270,7 @@ def run_active_evaluation(
             if item["arm"] == "matched-random"
         ),
         historical_local_llm_fitness=max(historical_llm),
+        prior_active_random_fitness=tuple(prior_random_fitness),
     )
     ensemble_receipts = []
     for run_dir in run_dirs:
@@ -272,6 +298,7 @@ def run_active_evaluation(
             "source_report": _receipt(source_report_path),
             "dataset": _receipt(dataset_path),
             "dataset_manifest": _receipt(manifest_path),
+            "prior_active_reports": [_receipt(path) for path in prior_paths],
             "seed": seed,
         },
         "model": source_report["model"],
@@ -314,6 +341,7 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--ensemble-run", type=Path, action="append", required=True)
+    parser.add_argument("--prior-active-report", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--learned-budget", type=int, default=4)
     parser.add_argument("--random-budget", type=int, default=4)
@@ -325,6 +353,7 @@ def main() -> int:
         dataset_path=args.dataset,
         manifest_path=args.manifest,
         ensemble_run_dirs=args.ensemble_run,
+        prior_active_report_paths=args.prior_active_report,
         output_path=args.output,
         learned_budget=args.learned_budget,
         random_budget=args.random_budget,
