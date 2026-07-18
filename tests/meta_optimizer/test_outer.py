@@ -1,0 +1,149 @@
+from pathlib import Path
+
+import pytest
+
+from squeeze.search.tier1 import INT4_128, INT4_256, build_schedule, pythia_weight_layout
+from squeeze.meta_optimizer.outer import (
+    compare_outer_results,
+    load_outer_config,
+    select_frozen_schedules,
+)
+
+
+def _schedule(spec):
+    return build_schedule({path: spec for path in pythia_weight_layout()})
+
+
+def _evaluation(arm: str, fitness: float, schedule) -> dict:
+    return {
+        "arm": arm,
+        "schedule_fingerprint": schedule.fingerprint(),
+        "schedule": schedule.canonical_dict(),
+        "metrics": {"fitness": fitness},
+    }
+
+
+def test_outer_config_requires_two_pinned_unseen_revisions(tmp_path: Path) -> None:
+    path = tmp_path / "outer.toml"
+    path.write_text(
+        """
+schema_version = 1
+tier1_config_path = "tier1.toml"
+active_report_path = "active.json"
+output_path = "outer.json"
+repeats = 3
+
+[[outer_models]]
+label = "step50000"
+branch = "step50000"
+revision = "3085a4c2797db9241b08d20aafc033f9aede42dd"
+
+[[outer_models]]
+label = "step100000"
+branch = "step100000"
+revision = "c507d0e63f5a7a833b1b1866116a04cc3e74dc70"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_outer_config(path)
+
+    assert config.repeats == 3
+    assert [model.label for model in config.outer_models] == ["step50000", "step100000"]
+    assert config.outer_models[0].revision == "3085a4c2797db9241b08d20aafc033f9aede42dd"
+
+
+def test_outer_config_rejects_mutable_or_duplicate_revisions(tmp_path: Path) -> None:
+    path = tmp_path / "outer.toml"
+    path.write_text(
+        """
+schema_version = 1
+tier1_config_path = "tier1.toml"
+active_report_path = "active.json"
+output_path = "outer.json"
+repeats = 3
+
+[[outer_models]]
+label = "one"
+branch = "step50000"
+revision = "main"
+
+[[outer_models]]
+label = "two"
+branch = "step100000"
+revision = "main"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="immutable"):
+        load_outer_config(path)
+
+
+def test_outer_schedule_selection_is_frozen_from_inner_reports() -> None:
+    learned_low = _schedule(INT4_128)
+    learned_best = _schedule(INT4_256)
+    random_best = build_schedule(
+        {
+            path: (INT4_128 if index == 0 else INT4_256)
+            for index, path in enumerate(pythia_weight_layout())
+        }
+    )
+    llm_best = build_schedule(
+        {
+            path: (INT4_128 if index == 1 else INT4_256)
+            for index, path in enumerate(pythia_weight_layout())
+        }
+    )
+    active = {
+        "evaluations": [
+            _evaluation("learned", 0.7, learned_low),
+            _evaluation("learned", 0.9, learned_best),
+            _evaluation("matched-random", 0.8, random_best),
+        ]
+    }
+    source = {"evaluations": [_evaluation("local-llm", 0.75, llm_best)]}
+
+    selected = select_frozen_schedules(active, source)
+
+    assert [item["role"] for item in selected] == ["learned", "matched-random", "local-llm"]
+    assert selected[0]["source_schedule_fingerprint"] == learned_best.fingerprint()
+    assert selected[1]["source_schedule_fingerprint"] == random_best.fingerprint()
+    assert selected[2]["source_schedule_fingerprint"] == llm_best.fingerprint()
+
+
+def test_outer_comparison_requires_strict_win_on_every_revision() -> None:
+    revisions = (
+            {
+                "label": "step50000",
+                "candidates": [
+                    {"role": "learned", "summary": {"median_fitness": 0.9}},
+                    {"role": "matched-random", "summary": {"median_fitness": 0.8}},
+                    {"role": "local-llm", "summary": {"median_fitness": 0.7}},
+                ],
+            },
+            {
+                "label": "step100000",
+                "candidates": [
+                    {"role": "learned", "summary": {"median_fitness": 1.0}},
+                    {"role": "matched-random", "summary": {"median_fitness": 0.95}},
+                    {"role": "local-llm", "summary": {"median_fitness": 0.85}},
+                ],
+            },
+        )
+    passing = compare_outer_results(revisions)
+    assert passing["accepted"] is True
+    assert passing["revisions_won"] == 2
+    assert passing["minimum_margin"] == pytest.approx(0.05)
+
+    failing_revision = {
+        "label": "step100000",
+        "candidates": [
+            {"role": "learned", "summary": {"median_fitness": 0.95}},
+            {"role": "matched-random", "summary": {"median_fitness": 0.95}},
+            {"role": "local-llm", "summary": {"median_fitness": 0.85}},
+        ],
+    }
+    failed = compare_outer_results((revisions[0], failing_revision))
+    assert failed["accepted"] is False
+    assert failed["status"] == "outer-transfer-not-proven"

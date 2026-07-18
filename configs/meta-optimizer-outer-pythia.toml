@@ -1,0 +1,15 @@
+schema_version = 1
+tier1_config_path = "tier1-pythia-160m.toml"
+active_report_path = "../reports/meta-optimizer-active-round2.json"
+output_path = "../reports/meta-optimizer-outer-pythia.json"
+repeats = 3
+
+[[outer_models]]
+label = "step50000"
+branch = "step50000"
+revision = "3085a4c2797db9241b08d20aafc033f9aede42dd"
+
+[[outer_models]]
+label = "step100000"
+branch = "step100000"
+revision = "c507d0e63f5a7a833b1b1866116a04cc3e74dc70"
