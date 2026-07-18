@@ -58,7 +58,7 @@ def _report() -> dict[str, object]:
         "evaluation_identity": "f" * 64,
         "reference": {
             "source_fp16": {"bytes": 400},
-            "stage1_fp32_cuda": {"kl_divergence": 0.0, "tok_per_s": 100.0},
+            "stage1_fp32_target_cpu": {"kl_divergence": 0.0, "tok_per_s": 100.0},
         },
         "local_llm": {
             "model": "tiny-local",

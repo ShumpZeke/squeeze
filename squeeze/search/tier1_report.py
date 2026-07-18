@@ -49,13 +49,13 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
         raise ValueError("Tier 1 actual FP16 source size is missing")
     if not isinstance(report.get("local_llm", {}).get("model"), str):
         raise ValueError("Tier 1 local-LLM identity is missing")
-    stage1_reference = report.get("reference", {}).get("stage1_fp32_cuda")
+    stage1_reference = report.get("reference", {}).get("stage1_fp32_target_cpu")
     if (
         not isinstance(stage1_reference, dict)
         or not isinstance(stage1_reference.get("tok_per_s"), (int, float))
         or stage1_reference["tok_per_s"] <= 0
     ):
-        raise ValueError("Tier 1 FP32 CUDA speed reference is missing")
+        raise ValueError("Tier 1 FP32 target-CPU speed reference is missing")
     provider_audit = report.get("stage1_provider_audit")
     if (
         not isinstance(provider_audit, dict)

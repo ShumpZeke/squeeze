@@ -31,7 +31,7 @@ from squeeze.baselines.onnx_artifacts import (
     sha256_file,
 )
 from squeeze.baselines.pipeline import BaselineProtocol, _measure_variant
-from squeeze.baselines.runtime import CachedOnnxModel, create_cuda_session
+from squeeze.baselines.runtime import CachedOnnxModel, create_cpu_session, create_cuda_session
 from squeeze.eval.data import build_fixed_windows, fingerprint_token_tensor
 from squeeze.eval.metrics import mean_kl_divergence
 from squeeze.eval.tier0 import (
@@ -399,12 +399,27 @@ def _measure_stage1(
         if not math.isfinite(kl) or kl < 0:
             raise ValueError(f"Tier 1 candidate returned invalid KL: {kl}")
 
-        tok_per_s = 0.0
-        if measure_speed:
+    finally:
+        del reference, model, session
+        gc.collect()
+
+    tok_per_s = 0.0
+    if measure_speed:
+        # CUDA MatMulNBits supports the fixed-sequence KL workload, but ORT
+        # 1.20.1 rejects block-256 cached one-token decode. Speed is also a
+        # target-CPU signal, so measure it through the real CPU kernel path.
+        speed_session = create_cpu_session(str(candidate_path), threads=config.threads)
+        speed_model = CachedOnnxModel(
+            speed_session,
+            layer_count=LAYER_COUNT,
+            attention_heads=ATTENTION_HEADS,
+            head_dim=HEAD_DIM,
+        )
+        try:
             prompt = probe_windows[:1, : config.decode_prompt_tokens].contiguous()
             mask = torch.ones_like(prompt)
             for _ in range(config.decode_warmups):
-                model.generate(
+                speed_model.generate(
                     input_ids=prompt,
                     attention_mask=mask,
                     max_new_tokens=min(4, config.decode_new_tokens),
@@ -412,7 +427,7 @@ def _measure_stage1(
                     use_cache=True,
                 )
             started = time.perf_counter()
-            model.generate(
+            speed_model.generate(
                 input_ids=prompt,
                 attention_mask=mask,
                 max_new_tokens=config.decode_new_tokens,
@@ -423,10 +438,10 @@ def _measure_stage1(
             if elapsed <= 0:
                 raise ValueError("Tier 1 speed clock did not advance")
             tok_per_s = config.decode_new_tokens / elapsed
-        return float(kl), float(tok_per_s)
-    finally:
-        del reference, model, session
-        gc.collect()
+        finally:
+            del speed_model, speed_session
+            gc.collect()
+    return float(kl), float(tok_per_s)
 
 
 def _profile_stage1_provider_placement(candidate_path: Path, *, threads: int) -> dict[str, Any]:
@@ -571,7 +586,7 @@ def run_tier1(
                 "fitness_logits_sha256": fitness_cache_manifest["data_sha256"],
                 "heldout_probe_sha256": heldout_sha256,
                 "heldout_logits_sha256": heldout_cache_manifest["data_sha256"],
-                "stage1_execution": "onnxruntime:CUDAExecutionProvider+audited-CPU-fallback",
+                "stage1_execution": "KL:CUDAExecutionProvider;decode:CPUExecutionProvider",
                 "fitness_weights": {
                     "size": config.size_weight,
                     "speed": config.speed_weight,
@@ -746,7 +761,7 @@ def run_tier1(
         "evaluation_identity": evaluation_identity,
         "reference": {
             "source_fp16": source_fp16,
-            "stage1_fp32_cuda": {
+            "stage1_fp32_target_cpu": {
                 "kl_divergence": reference_stage1_kl,
                 "tok_per_s": reference_stage1_tok_per_s,
             },
