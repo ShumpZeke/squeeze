@@ -37,6 +37,8 @@ def test_gguf_config_uses_stable_decode_repetitions() -> None:
     config = load_gguf_config(PROJECT_ROOT / "configs" / "tier1-gguf-pythia-160m.toml")
 
     assert config.decode_repetitions == 7
+    assert config.max_background_cpu_percent == 10.0
+    assert config.clean_cpu_samples == 3
     assert config.max_perplexity_degradation_percent == 10.0
     assert config.replay_relative_tolerance == 0.02
 

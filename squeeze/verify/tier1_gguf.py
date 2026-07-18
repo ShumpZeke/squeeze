@@ -15,9 +15,11 @@ from squeeze.search.tier1_gguf_pipeline import (
     _bench,
     _perplexity,
     _quantize,
+    _quantize_uniform,
     load_gguf_config,
 )
 from squeeze.search.tier1_gguf_report import validate_tier1_gguf_report
+from squeeze.search.tier1_report import validate_tier1_report
 
 
 def _project_path(value: str) -> Path:
@@ -66,7 +68,11 @@ def verify_tier1_gguf(
         ("FP16 source", report["reference"]["source_fp16"]),
         ("probe", report["reference"]["probe"]),
         ("base logits", report["reference"]["base_logits"]),
-        ("baseline report", report["committed_uniform_int4"]["baseline_report"]),
+        (
+            "historical baseline report",
+            report["historical_cross_runtime_uniform_int4"]["baseline_report"],
+        ),
+        ("structural search report", report["search"]["structural_evidence"]),
     ):
         _verify_receipt(receipt, label)
         checked.append(label)
@@ -79,19 +85,29 @@ def verify_tier1_gguf(
             f"candidate {candidate['schedule_fingerprint']}",
         )
         checked.append(f"candidate {candidate['schedule_fingerprint']}")
+    for comparator in report["same_runtime_uniform4"]["comparators"]:
+        _verify_receipt(
+            comparator["artifact"],
+            f"same-runtime comparator {comparator['variant_id']}",
+        )
+        checked.append(f"same-runtime comparator {comparator['variant_id']}")
 
     baseline_path = _project_path(
-        report["committed_uniform_int4"]["baseline_report"]["path"]
+        report["historical_cross_runtime_uniform_int4"]["baseline_report"]["path"]
     )
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     validate_baseline_report(baseline)
     uniform4 = next(
         item for item in baseline["results"] if item["variant_id"] == "uniform-int4"
     )
-    if uniform4["artifact"]["total_bytes"] != report["committed_uniform_int4"]["artifact_bytes"]:
-        raise ValueError("GGUF verifier uniform INT4 bytes do not match the committed baseline")
-    if uniform4["metrics"]["kl_divergence"] != report["committed_uniform_int4"]["kl_divergence"]:
-        raise ValueError("GGUF verifier uniform INT4 KL does not match the committed baseline")
+    historical = report["historical_cross_runtime_uniform_int4"]
+    if uniform4["artifact"]["total_bytes"] != historical["artifact_bytes"]:
+        raise ValueError("GGUF verifier historical uniform INT4 bytes changed")
+    if uniform4["metrics"]["kl_divergence"] != historical["kl_divergence"]:
+        raise ValueError("GGUF verifier historical uniform INT4 KL changed")
+    structural_path = _project_path(report["search"]["structural_evidence"]["path"])
+    structural = json.loads(structural_path.read_text(encoding="utf-8"))
+    validate_tier1_report(structural)
 
     immutable_receipt = report.get("immutable_snapshot")
     if immutable_receipt is None:
@@ -104,7 +120,7 @@ def verify_tier1_gguf(
     checked.append("immutable snapshot")
 
     replay_receipt: dict[str, Any] | None = None
-    if replay:
+    if replay and report["status"] == "accepted":
         champion_fingerprint = report["champion"]["schedule_fingerprint"]
         champion = next(
             item
@@ -155,13 +171,64 @@ def verify_tier1_gguf(
                 "peak_process_tree_ram_bytes": replay_peak,
                 "relative_tolerance": tolerance,
             }
+    elif replay:
+        comparator_replays: list[dict[str, Any]] = []
+        verify_root = PROJECT_ROOT / "artifacts" / "verify"
+        verify_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="tier1-gguf-failed-", dir=verify_root) as directory:
+            for comparator in report["same_runtime_uniform4"]["comparators"]:
+                rebuilt = Path(directory) / f"{comparator['variant_id'].lower()}.gguf"
+                quantization = _quantize_uniform(
+                    config,
+                    comparator["variant_id"],
+                    rebuilt,
+                )
+                rebuilt_receipt = {
+                    "bytes": rebuilt.stat().st_size,
+                    "sha256": sha256_file(rebuilt),
+                }
+                if rebuilt_receipt["bytes"] != comparator["artifact"]["bytes"]:
+                    raise ValueError("GGUF verifier rebuilt comparator byte count changed")
+                if rebuilt_receipt["sha256"] != comparator["artifact"]["sha256"]:
+                    raise ValueError("GGUF verifier rebuilt comparator hash changed")
+                replayed_perplexity = _perplexity(config, rebuilt)
+                replayed_bench = _bench(config, rebuilt)
+                tolerance = config.replay_relative_tolerance
+                for name in ("perplexity", "reference_perplexity", "kl_divergence"):
+                    _within(
+                        float(comparator["perplexity"][name]),
+                        float(replayed_perplexity[name]),
+                        tolerance,
+                        f"{comparator['variant_id']} {name}",
+                    )
+                _within(
+                    float(comparator["runtime"]["decode"]["decode_tok_per_s"]),
+                    float(replayed_bench["decode_tok_per_s"]),
+                    tolerance,
+                    f"{comparator['variant_id']} decode throughput",
+                )
+                comparator_replays.append(
+                    {
+                        "variant_id": comparator["variant_id"],
+                        "artifact": rebuilt_receipt,
+                        "quantization": quantization,
+                        "perplexity": replayed_perplexity,
+                        "decode": replayed_bench,
+                    }
+                )
+        replay_receipt = {"comparators": comparator_replays}
 
     return {
-        "accepted": True,
+        "accepted": report["status"] == "accepted",
+        "evidence_valid": True,
         "report": str(report_path),
         "checked_receipts": checked,
         "candidate_count": len(report["candidates"]),
-        "champion": report["champion"]["schedule_fingerprint"],
+        "champion": (
+            report["champion"]["schedule_fingerprint"]
+            if report["champion"] is not None
+            else None
+        ),
         "replay": replay_receipt,
     }
 
@@ -186,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         replay=not args.no_replay,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+    return 0 if result["accepted"] else 2
 
 
 if __name__ == "__main__":

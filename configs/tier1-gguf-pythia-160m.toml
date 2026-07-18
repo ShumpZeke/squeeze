@@ -1,4 +1,4 @@
-schema_version = 1
+schema_version = 2
 seed = 20260718
 
 [model]
@@ -11,8 +11,10 @@ source_fp16 = "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf"
 probe_text = "artifacts/search/tier1-gguf/reference/fitness-probe.txt"
 base_logits = "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin"
 candidate_root = "artifacts/search/tier1-gguf/candidates"
+uniform_root = "artifacts/search/tier1-gguf/uniform"
 output = "reports/tier1-gguf.json"
 committed_baseline_report = "reports/baselines.json"
+structural_search_report = "reports/tier1.json"
 lockfile = "requirements/baselines-lock.txt"
 
 [toolchain]
@@ -33,6 +35,10 @@ chunks = 16
 decode_prompt_tokens = 128
 decode_new_tokens = 128
 decode_repetitions = 7
+max_background_cpu_percent = 10.0
+clean_cpu_samples = 3
+clean_cpu_interval_seconds = 1.0
+clean_cpu_wait_timeout_seconds = 120.0
 
 [gate]
 max_perplexity_degradation_percent = 10.0

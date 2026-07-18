@@ -33,6 +33,7 @@ from squeeze.search.tier1_gguf import (
 )
 from squeeze.search.tier1_gguf_report import validate_tier1_gguf_report
 from squeeze.search.tier1_pipeline import validate_scoped_git_status
+from squeeze.search.tier1_report import validate_tier1_report
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -44,8 +45,10 @@ class GGUFConfig:
     probe_path: Path
     base_logits_path: Path
     candidate_root: Path
+    uniform_root: Path
     output_path: Path
     baseline_report_path: Path
+    structural_report_path: Path
     lockfile_path: Path
     binary_archive_path: Path
     binary_archive_sha256: str
@@ -66,6 +69,10 @@ class GGUFConfig:
     decode_prompt_tokens: int
     decode_new_tokens: int
     decode_repetitions: int
+    max_background_cpu_percent: float
+    clean_cpu_samples: int
+    clean_cpu_interval_seconds: float
+    clean_cpu_wait_timeout_seconds: float
     max_perplexity_degradation_percent: float
     max_peak_ram_bytes: int
     replay_relative_tolerance: float
@@ -97,7 +104,7 @@ def _relative(path: Path) -> str:
 def load_gguf_config(path: Path) -> GGUFConfig:
     config_path = _inside_project(path)
     payload = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    if payload.get("schema_version") != 1:
+    if payload.get("schema_version") != 2:
         raise ValueError("GGUF Tier 1 config schema version is invalid")
     model = payload["model"]
     artifacts = payload["artifacts"]
@@ -109,8 +116,10 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         probe_path=_inside_project(artifacts["probe_text"]),
         base_logits_path=_inside_project(artifacts["base_logits"]),
         candidate_root=_inside_project(artifacts["candidate_root"]),
+        uniform_root=_inside_project(artifacts["uniform_root"]),
         output_path=_inside_project(artifacts["output"]),
         baseline_report_path=_inside_project(artifacts["committed_baseline_report"]),
+        structural_report_path=_inside_project(artifacts["structural_search_report"]),
         lockfile_path=_inside_project(artifacts["lockfile"]),
         binary_archive_path=_inside_project(toolchain["binary_archive"]),
         binary_archive_sha256=str(toolchain["binary_archive_sha256"]).lower(),
@@ -131,6 +140,12 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         decode_prompt_tokens=int(measurement["decode_prompt_tokens"]),
         decode_new_tokens=int(measurement["decode_new_tokens"]),
         decode_repetitions=int(measurement["decode_repetitions"]),
+        max_background_cpu_percent=float(measurement["max_background_cpu_percent"]),
+        clean_cpu_samples=int(measurement["clean_cpu_samples"]),
+        clean_cpu_interval_seconds=float(measurement["clean_cpu_interval_seconds"]),
+        clean_cpu_wait_timeout_seconds=float(
+            measurement["clean_cpu_wait_timeout_seconds"]
+        ),
         max_perplexity_degradation_percent=float(
             gate["max_perplexity_degradation_percent"]
         ),
@@ -143,6 +158,16 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         raise ValueError("GGUF Tier 1 must preserve the frozen 10% perplexity hard gate")
     if not 0 < config.replay_relative_tolerance <= 0.02:
         raise ValueError("GGUF replay tolerance must be in (0, 0.02]")
+    if not 0 <= config.max_background_cpu_percent <= 100:
+        raise ValueError("GGUF clean-load CPU threshold must be in [0, 100]")
+    if config.clean_cpu_samples <= 0:
+        raise ValueError("GGUF clean-load sample count must be positive")
+    if config.clean_cpu_interval_seconds <= 0:
+        raise ValueError("GGUF clean-load sample interval must be positive")
+    if config.clean_cpu_wait_timeout_seconds < (
+        config.clean_cpu_samples * config.clean_cpu_interval_seconds
+    ):
+        raise ValueError("GGUF clean-load timeout cannot be shorter than its sample window")
     return config
 
 
@@ -252,7 +277,12 @@ def run_monitored(command: Sequence[str]) -> dict[str, Any]:
     return result
 
 
-def _build_identity(config: GGUFConfig, receipts: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+def _build_identity(
+    config: GGUFConfig,
+    receipts: dict[str, Any],
+    historical_baseline: dict[str, Any],
+    same_runtime_uniform4: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
     return {
         "config": config.snapshot(),
         "source": receipts["source"],
@@ -262,14 +292,71 @@ def _build_identity(config: GGUFConfig, receipts: dict[str, Any], baseline: dict
         "source_archive": receipts["source_archive"],
         "lockfile": receipts["lockfile"],
         "committed_baseline_report": receipts["baseline_report"],
-        "committed_uniform_int4": {
-            "artifact_bytes": baseline["artifact"]["total_bytes"],
-            "kl_divergence": baseline["metrics"]["kl_divergence"],
+        "structural_search_report": receipts["structural_report"],
+        "historical_cross_runtime_uniform_int4": {
+            "artifact_bytes": historical_baseline["artifact"]["total_bytes"],
+            "kl_divergence": historical_baseline["metrics"]["kl_divergence"],
         },
+        "same_runtime_uniform4": [
+            {
+                "variant_id": item["variant_id"],
+                "artifact": item["artifact"],
+                "perplexity": item["perplexity"],
+                "runtime": item["runtime"],
+            }
+            for item in same_runtime_uniform4
+        ],
     }
 
 
+def wait_for_clean_cpu(
+    *,
+    max_percent: float,
+    samples_required: int,
+    interval_seconds: float,
+    timeout_seconds: float,
+    sample_cpu: Any | None = None,
+    clock: Any | None = None,
+) -> dict[str, Any]:
+    """Wait for a consecutive clean CPU window, or refuse the measurement."""
+
+    sample_cpu = psutil.cpu_percent if sample_cpu is None else sample_cpu
+    clock = time.monotonic if clock is None else clock
+    started = clock()
+    observations: list[float] = []
+    consecutive = 0
+    while True:
+        value = float(sample_cpu(interval=interval_seconds))
+        if not math.isfinite(value) or value < 0 or value > 100:
+            raise RuntimeError(f"GGUF clean-load sampler returned invalid CPU usage: {value}")
+        observations.append(value)
+        consecutive = consecutive + 1 if value <= max_percent else 0
+        if consecutive >= samples_required:
+            accepted_window = observations[-samples_required:]
+            return {
+                "accepted": True,
+                "max_background_cpu_percent": max_percent,
+                "samples_required": samples_required,
+                "sample_interval_seconds": interval_seconds,
+                "wait_timeout_seconds": timeout_seconds,
+                "observed_samples_percent": observations,
+                "accepted_window_percent": accepted_window,
+                "waited_seconds": clock() - started,
+            }
+        if clock() - started >= timeout_seconds:
+            raise RuntimeError(
+                "GGUF Stage-2 measurement refused: background CPU load stayed dirty "
+                f"(threshold={max_percent}%, observations={observations})"
+            )
+
+
 def _bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
+    load_guard = wait_for_clean_cpu(
+        max_percent=config.max_background_cpu_percent,
+        samples_required=config.clean_cpu_samples,
+        interval_seconds=config.clean_cpu_interval_seconds,
+        timeout_seconds=config.clean_cpu_wait_timeout_seconds,
+    )
     result = run_monitored(
         [
             str(config.bench_path),
@@ -290,6 +377,7 @@ def _bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
     metrics = parse_bench_output(result["stdout"])
     return {
         **metrics,
+        "load_guard": load_guard,
         "peak_process_tree_ram_bytes": result["peak_process_tree_ram_bytes"],
         "elapsed_seconds": result["elapsed_seconds"],
         "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
@@ -329,6 +417,40 @@ def _quantize(config: GGUFConfig, schedule: GGUFSchedule, destination: Path) -> 
     return {
         "manual_override_count": len(override_lines),
         "protected_block_marker": marker,
+        "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
+        "stderr_sha256": hashlib.sha256(result["stderr"].encode("utf-8")).hexdigest(),
+        "elapsed_seconds": result["elapsed_seconds"],
+    }
+
+
+def _quantize_uniform(
+    config: GGUFConfig,
+    quant_type: str,
+    destination: Path,
+) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.parent / f".{destination.name}.{os.getpid()}.tmp"
+    temporary.unlink(missing_ok=True)
+    command = [
+        str(config.quantizer_path),
+        str(config.source_path),
+        str(temporary),
+        quant_type,
+        str(config.threads),
+    ]
+    try:
+        result = run_monitored(command)
+        combined = result["stdout"] + "\n" + result["stderr"]
+        if "applying manual override" in combined:
+            raise RuntimeError("uniform GGUF baseline unexpectedly applied a tensor override")
+        if not temporary.is_file() or temporary.stat().st_size <= 0:
+            raise RuntimeError("uniform GGUF quantization did not create a model artifact")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {
+        "quant_type": quant_type,
+        "manual_override_count": 0,
         "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
         "stderr_sha256": hashlib.sha256(result["stderr"].encode("utf-8")).hexdigest(),
         "elapsed_seconds": result["elapsed_seconds"],
@@ -381,6 +503,60 @@ def _disk_snapshot() -> dict[str, float]:
     }
 
 
+def _measure_uniform4(
+    config: GGUFConfig,
+    *,
+    quant_type: str,
+) -> dict[str, Any]:
+    model_path = config.uniform_root / quant_type.lower() / "model.gguf"
+    print(f"GGUF same-runtime comparator: {quant_type}", flush=True)
+    quantization = _quantize_uniform(config, quant_type, model_path)
+    artifact = _receipt(model_path)
+    perplexity = _perplexity(config, model_path)
+    bench = _bench(config, model_path)
+    peak_ram = max(
+        int(perplexity["peak_process_tree_ram_bytes"]),
+        int(bench["peak_process_tree_ram_bytes"]),
+    )
+    runtime_valid = (
+        bench["decode_tok_per_s"] > 0
+        and perplexity["perplexity"] > 0
+        and peak_ram <= config.max_peak_ram_bytes
+    )
+    measured = {
+        "variant_id": quant_type,
+        "artifact": artifact,
+        "quantization": quantization,
+        "perplexity": perplexity,
+        "runtime": {
+            "accepted": runtime_valid,
+            "engine": "llama.cpp",
+            "release": config.release,
+            "decode": bench,
+            "peak_process_tree_ram_bytes": peak_ram,
+        },
+    }
+    print(
+        f"  bytes={artifact['bytes']} KL={perplexity['kl_divergence']:.6f} "
+        f"dPPL={perplexity['perplexity_degradation_percent']:.3f}% "
+        f"decode={bench['decode_tok_per_s']:.3f} tok/s",
+        flush=True,
+    )
+    return measured
+
+
+def _dominates(candidate: dict[str, Any], comparator: dict[str, Any]) -> bool:
+    candidate_bytes = int(candidate["artifact"]["bytes"])
+    candidate_kl = float(candidate["perplexity"]["kl_divergence"])
+    comparator_bytes = int(comparator["artifact"]["bytes"])
+    comparator_kl = float(comparator["perplexity"]["kl_divergence"])
+    return (
+        candidate_bytes <= comparator_bytes
+        and candidate_kl <= comparator_kl
+        and (candidate_bytes < comparator_bytes or candidate_kl < comparator_kl)
+    )
+
+
 def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
     config = load_gguf_config(config_path)
     _require_reproducible_git_state()
@@ -391,6 +567,7 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
         config.base_logits_path,
         config.lockfile_path,
         config.baseline_report_path,
+        config.structural_report_path,
         config.quantizer_path,
         config.perplexity_path,
         config.bench_path,
@@ -410,9 +587,11 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
     )
     baseline_report = json.loads(config.baseline_report_path.read_text(encoding="utf-8"))
     validate_baseline_report(baseline_report)
-    uniform4 = next(
+    historical_uniform4 = next(
         item for item in baseline_report["results"] if item["variant_id"] == "uniform-int4"
     )
+    structural_report = json.loads(config.structural_report_path.read_text(encoding="utf-8"))
+    validate_tier1_report(structural_report)
     receipts = {
         "source": _receipt(config.source_path),
         "probe": _receipt(config.probe_path),
@@ -421,18 +600,28 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
         "source_archive": source_archive,
         "lockfile": _receipt(config.lockfile_path),
         "baseline_report": _receipt(config.baseline_report_path),
+        "structural_report": _receipt(config.structural_report_path),
         "quantizer": _receipt(config.quantizer_path),
         "perplexity": _receipt(config.perplexity_path),
         "bench": _receipt(config.bench_path),
     }
-    identity_components = _build_identity(config, receipts, uniform4)
-    evaluation_identity = hashlib.sha256(canonical_json_bytes(identity_components)).hexdigest()
     reference_bench = _bench(config, config.source_path)
     print(
         f"GGUF FP16 reference decode={reference_bench['decode_tok_per_s']:.3f} tok/s "
         f"peak_RAM={reference_bench['peak_process_tree_ram_bytes']}",
         flush=True,
     )
+    same_runtime_uniform4 = [
+        _measure_uniform4(config, quant_type=quant_type)
+        for quant_type in ("Q4_0", "Q4_K_M")
+    ]
+    identity_components = _build_identity(
+        config,
+        receipts,
+        historical_uniform4,
+        same_runtime_uniform4,
+    )
+    evaluation_identity = hashlib.sha256(canonical_json_bytes(identity_components)).hexdigest()
 
     candidates: list[dict[str, Any]] = []
     for index, schedule in enumerate(build_protection_schedules(block_count=config.block_count), 1):
@@ -471,16 +660,7 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
         if perplexity["perplexity_degradation_percent"] > config.max_perplexity_degradation_percent:
             if "perplexity-degradation-over-10-percent" not in fitness["rejection_reasons"]:
                 raise RuntimeError("GGUF hard-gate threshold drifted from the frozen fitness")
-        dominates = (
-            artifact["bytes"] <= uniform4["artifact"]["total_bytes"]
-            and perplexity["kl_divergence"] <= uniform4["metrics"]["kl_divergence"]
-            and (
-                artifact["bytes"] < uniform4["artifact"]["total_bytes"]
-                or perplexity["kl_divergence"] < uniform4["metrics"]["kl_divergence"]
-            )
-        )
-        candidates.append(
-            {
+        candidate = {
                 "schedule": schedule.canonical_dict(),
                 "schedule_fingerprint": fingerprint,
                 "artifact": artifact,
@@ -494,9 +674,13 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
                     "peak_process_tree_ram_bytes": peak_ram,
                 },
                 "full_fitness": fitness,
-                "dominates_committed_uniform_int4": dominates,
             }
+        candidate["dominates_same_runtime_uniform4"] = sorted(
+            comparator["variant_id"]
+            for comparator in same_runtime_uniform4
+            if _dominates(candidate, comparator)
         )
+        candidates.append(candidate)
         print(
             f"  bytes={artifact['bytes']} KL={perplexity['kl_divergence']:.6f} "
             f"dPPL={perplexity['perplexity_degradation_percent']:.3f}% "
@@ -508,27 +692,28 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
     eligible = [
         item
         for item in candidates
-        if item["dominates_committed_uniform_int4"]
+        if item["dominates_same_runtime_uniform4"]
         and not item["full_fitness"]["hard_rejected"]
     ]
-    if not eligible:
-        raise RuntimeError(
-            "GGUF Tier 1 search found no non-uniform candidate that passes the hard gates "
-            "and dominates committed uniform INT4"
+    champion = (
+        max(
+            eligible,
+            key=lambda item: (
+                item["full_fitness"]["fitness"],
+                item["schedule_fingerprint"],
+            ),
         )
-    champion = max(
-        eligible,
-        key=lambda item: (
-            item["full_fitness"]["fitness"],
-            item["schedule_fingerprint"],
-        ),
+        if eligible
+        else None
     )
+    status = "accepted" if champion is not None else "gate-failed"
     final_disk = _disk_snapshot()
     if final_disk["c_free_gib"] < 50 or final_disk["project_gib"] > 100:
         raise RuntimeError(f"GGUF Tier 1 disk guardrail failed: {final_disk}")
     immutable = {
-        "schema_version": 1,
+        "schema_version": 2,
         "milestone": "M6-tier1-gguf-rescue-search",
+        "status": status,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "model": {
             "id": config.model_id,
@@ -563,11 +748,17 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
             "base_logits": receipts["base_logits"],
             "fp16_decode": reference_bench,
         },
-        "committed_uniform_int4": {
+        "same_runtime_uniform4": {
+            "protocol": "identical-llama.cpp-toolchain-probe-logits-and-runtime",
+            "comparators": same_runtime_uniform4,
+        },
+        "historical_cross_runtime_uniform_int4": {
             "baseline_report": receipts["baseline_report"],
-            "artifact_bytes": uniform4["artifact"]["total_bytes"],
-            "kl_divergence": uniform4["metrics"]["kl_divergence"],
-            "perplexity": uniform4["metrics"]["perplexity"],
+            "artifact_bytes": historical_uniform4["artifact"]["total_bytes"],
+            "kl_divergence": historical_uniform4["metrics"]["kl_divergence"],
+            "perplexity": historical_uniform4["metrics"]["perplexity"],
+            "excluded_from_acceptance": True,
+            "reason": "different runtime and probe identity; retained only as historical context",
         },
         "search": {
             "method": "exhaustive-single-protected-block",
@@ -576,24 +767,34 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
             "protected_quant": "q8_0",
             "candidate_count": len(candidates),
             "selection_axis": "frozen-full-fitness-after-hard-gates",
+            "structural_evidence": receipts["structural_report"],
         },
         "candidates": candidates,
-        "champion": {
-            "schedule_fingerprint": champion["schedule_fingerprint"],
-            "protected_block": champion["schedule"]["protected_block"],
-            "artifact": champion["artifact"],
-            "perplexity": champion["perplexity"],
-            "runtime": champion["runtime"],
-            "full_fitness": champion["full_fitness"],
-        },
+        "champion": (
+            {
+                "schedule_fingerprint": champion["schedule_fingerprint"],
+                "protected_block": champion["schedule"]["protected_block"],
+                "artifact": champion["artifact"],
+                "perplexity": champion["perplexity"],
+                "runtime": champion["runtime"],
+                "full_fitness": champion["full_fitness"],
+            }
+            if champion is not None
+            else None
+        ),
         "acceptance": {
             "eligible_candidate_fingerprints": sorted(
                 item["schedule_fingerprint"] for item in eligible
             ),
-            "non_uniform": True,
-            "dominates_committed_uniform_int4": True,
+            "non_uniform": champion is not None,
+            "dominates_same_runtime_uniform4": champion is not None,
             "perplexity_hard_gate_percent": config.max_perplexity_degradation_percent,
             "peak_ram_budget_bytes": config.max_peak_ram_bytes,
+            "failure_reason": (
+                None
+                if champion is not None
+                else "no hard-gate-valid candidate Pareto-dominated a same-runtime uniform-4 comparator"
+            ),
         },
         "disk_guardrails": {"before": before_disk, "final": final_disk},
     }
@@ -626,13 +827,14 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "output": report["immutable_snapshot"],
                 "champion": report["champion"],
+                "status": report["status"],
                 "eligible": report["acceptance"]["eligible_candidate_fingerprints"],
             },
             indent=2,
             sort_keys=True,
         )
     )
-    return 0
+    return 0 if report["status"] == "accepted" else 2
 
 
 if __name__ == "__main__":

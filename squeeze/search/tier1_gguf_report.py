@@ -51,8 +51,27 @@ def _close(left: object, right: object, label: str) -> None:
         raise ValueError(f"GGUF Tier 1 {label} does not recompute")
 
 
+def _load_guard(value: object, label: str) -> dict[str, Any]:
+    guard = _mapping(value, f"{label} load guard")
+    if guard.get("accepted") is not True:
+        raise ValueError(f"GGUF Tier 1 {label} dirty-load guard did not accept")
+    threshold = _finite(
+        guard.get("max_background_cpu_percent"),
+        f"{label} clean-load threshold",
+    )
+    samples_required = guard.get("samples_required")
+    window = guard.get("accepted_window_percent")
+    if not isinstance(samples_required, int) or samples_required <= 0:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load sample count is invalid")
+    if not isinstance(window, list) or len(window) != samples_required:
+        raise ValueError(f"GGUF Tier 1 {label} clean-load window is invalid")
+    if any(_finite(item, f"{label} CPU sample") > threshold for item in window):
+        raise ValueError(f"GGUF Tier 1 {label} clean-load window exceeds its threshold")
+    return guard
+
+
 def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
-    if report.get("schema_version") != 1:
+    if report.get("schema_version") != 2:
         raise ValueError("GGUF Tier 1 report schema version is invalid")
     if report.get("milestone") != "M6-tier1-gguf-rescue-search":
         raise ValueError("GGUF Tier 1 milestone identity is invalid")
@@ -93,21 +112,57 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
     reference_tok_per_s = _finite(
         reference_decode.get("decode_tok_per_s"), "FP16 decode throughput", positive=True
     )
+    _load_guard(reference_decode.get("load_guard"), "FP16 decode")
 
-    uniform4 = _mapping(report.get("committed_uniform_int4"), "committed uniform INT4")
-    _receipt(uniform4.get("baseline_report"), "committed baseline report")
-    uniform4_bytes = uniform4.get("artifact_bytes")
-    if not isinstance(uniform4_bytes, int) or uniform4_bytes <= 0:
-        raise ValueError("GGUF Tier 1 uniform INT4 bytes are invalid")
-    uniform4_kl = _finite(uniform4.get("kl_divergence"), "uniform INT4 KL")
-    if uniform4_kl < 0:
-        raise ValueError("GGUF Tier 1 uniform INT4 KL is negative")
+    uniform4 = _mapping(report.get("same_runtime_uniform4"), "same-runtime uniform INT4")
+    if uniform4.get("protocol") != "identical-llama.cpp-toolchain-probe-logits-and-runtime":
+        raise ValueError("GGUF Tier 1 same-runtime comparator protocol is invalid")
+    comparators = uniform4.get("comparators")
+    if not isinstance(comparators, list) or len(comparators) != 2:
+        raise ValueError("GGUF Tier 1 same-runtime comparator set is incomplete")
+    comparator_ids: set[str] = set()
+    for comparator in comparators:
+        baseline = _mapping(comparator, "same-runtime uniform INT4 comparator")
+        variant_id = baseline.get("variant_id")
+        if variant_id not in {"Q4_0", "Q4_K_M"} or variant_id in comparator_ids:
+            raise ValueError("GGUF Tier 1 same-runtime comparator identity is invalid")
+        comparator_ids.add(variant_id)
+        _receipt(baseline.get("artifact"), f"same-runtime {variant_id} artifact")
+        quantization = _mapping(
+            baseline.get("quantization"), f"same-runtime {variant_id} quantization"
+        )
+        if quantization.get("quant_type") != variant_id:
+            raise ValueError("GGUF Tier 1 uniform quantization identity drifted")
+        perplexity = _mapping(
+            baseline.get("perplexity"), f"same-runtime {variant_id} perplexity"
+        )
+        _finite(perplexity.get("perplexity"), f"same-runtime {variant_id} PPL", positive=True)
+        kl = _finite(perplexity.get("kl_divergence"), f"same-runtime {variant_id} KL")
+        if kl < 0:
+            raise ValueError("GGUF Tier 1 same-runtime comparator KL is negative")
+        runtime = _mapping(baseline.get("runtime"), f"same-runtime {variant_id} runtime")
+        if runtime.get("accepted") is not True or runtime.get("engine") != "llama.cpp":
+            raise ValueError("GGUF Tier 1 same-runtime comparator runtime is invalid")
+        decode = _mapping(runtime.get("decode"), f"same-runtime {variant_id} decode")
+        _finite(decode.get("decode_tok_per_s"), f"same-runtime {variant_id} throughput", positive=True)
+        _load_guard(decode.get("load_guard"), f"same-runtime {variant_id} decode")
+    if comparator_ids != {"Q4_0", "Q4_K_M"}:
+        raise ValueError("GGUF Tier 1 same-runtime comparator coverage is incomplete")
+
+    historical = _mapping(
+        report.get("historical_cross_runtime_uniform_int4"),
+        "historical cross-runtime uniform INT4",
+    )
+    _receipt(historical.get("baseline_report"), "historical baseline report")
+    if historical.get("excluded_from_acceptance") is not True:
+        raise ValueError("GGUF Tier 1 historical cross-runtime baseline was not excluded")
 
     search = _mapping(report.get("search"), "search")
     if search.get("method") != "exhaustive-single-protected-block":
         raise ValueError("GGUF Tier 1 search method is invalid")
     if search.get("candidate_count") != block_count:
         raise ValueError("GGUF Tier 1 candidate count does not cover every block")
+    _receipt(search.get("structural_evidence"), "structural search evidence")
 
     acceptance = _mapping(report.get("acceptance"), "acceptance")
     if acceptance.get("perplexity_hard_gate_percent") != 10.0:
@@ -154,6 +209,7 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
         runtime = _mapping(item.get("runtime"), "candidate runtime")
         decode = _mapping(runtime.get("decode"), "candidate decode")
         tok_per_s = _finite(decode.get("decode_tok_per_s"), "candidate throughput", positive=True)
+        _load_guard(decode.get("load_guard"), "candidate decode")
         peak_ram = runtime.get("peak_process_tree_ram_bytes")
         if not isinstance(peak_ram, int) or peak_ram < 0:
             raise ValueError("GGUF Tier 1 candidate peak RAM is invalid")
@@ -190,13 +246,18 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
         ):
             _close(fitness.get(term), recomputed[term], term)
 
-        dominates = (
-            artifact["bytes"] <= uniform4_bytes
-            and kl <= uniform4_kl
-            and (artifact["bytes"] < uniform4_bytes or kl < uniform4_kl)
+        dominates = sorted(
+            comparator["variant_id"]
+            for comparator in comparators
+            if artifact["bytes"] <= comparator["artifact"]["bytes"]
+            and kl <= comparator["perplexity"]["kl_divergence"]
+            and (
+                artifact["bytes"] < comparator["artifact"]["bytes"]
+                or kl < comparator["perplexity"]["kl_divergence"]
+            )
         )
-        if item.get("dominates_committed_uniform_int4") != dominates:
-            raise ValueError("GGUF Tier 1 dominance claim does not recompute")
+        if item.get("dominates_same_runtime_uniform4") != dominates:
+            raise ValueError("GGUF Tier 1 same-runtime dominance claim does not recompute")
         if dominates and not recomputed["hard_rejected"]:
             eligible.append(item)
 
@@ -205,13 +266,25 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
     expected_eligible = sorted(item["schedule_fingerprint"] for item in eligible)
     if acceptance.get("eligible_candidate_fingerprints") != expected_eligible:
         raise ValueError("GGUF Tier 1 eligible candidate set does not recompute")
+    expected_status = "accepted" if eligible else "gate-failed"
+    if report.get("status") != expected_status:
+        raise ValueError("GGUF Tier 1 gate status does not recompute")
+    if acceptance.get("non_uniform") is not bool(eligible):
+        raise ValueError("GGUF Tier 1 non-uniform acceptance claim is inconsistent")
+    if acceptance.get("dominates_same_runtime_uniform4") is not bool(eligible):
+        raise ValueError("GGUF Tier 1 same-runtime dominance acceptance claim is inconsistent")
     if not eligible:
-        raise ValueError("GGUF Tier 1 has no hard-gate-valid uniform-INT4 dominator")
-    if acceptance.get("non_uniform") is not True:
-        raise ValueError("GGUF Tier 1 non-uniform acceptance claim is missing")
-    if acceptance.get("dominates_committed_uniform_int4") is not True:
-        raise ValueError("GGUF Tier 1 dominance acceptance claim is missing")
+        if report.get("champion") is not None:
+            raise ValueError("GGUF Tier 1 gate-failed report cannot claim a champion")
+        reason = acceptance.get("failure_reason")
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("GGUF Tier 1 gate-failed report is missing its reason")
+        if "immutable_snapshot" in report:
+            _receipt(report["immutable_snapshot"], "immutable snapshot")
+        return
 
+    if acceptance.get("failure_reason") is not None:
+        raise ValueError("GGUF Tier 1 accepted report cannot contain a failure reason")
     champion = _mapping(report.get("champion"), "champion")
     expected_champion = max(
         eligible,
