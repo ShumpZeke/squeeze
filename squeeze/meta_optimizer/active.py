@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+from typing import Any, Sequence
+
+import onnx
+
+from squeeze.baselines.graph import discover_weight_matmuls
+from squeeze.baselines.manifest import write_content_addressed_json
+from squeeze.baselines.onnx_artifacts import (
+    artifact_receipt,
+    ensure_reference_model,
+    sha256_file,
+)
+from squeeze.eval.tier0 import (
+    _prepare_tier0_assets,
+    _prepare_tier0_data_cache,
+    write_json_atomic,
+)
+from squeeze.genome import Schedule
+from squeeze.meta_optimizer.proposer import (
+    CheckpointEnsemble,
+    select_active_candidates,
+)
+from squeeze.search.pipeline import PROJECT_ROOT, REFERENCE_MODEL, _disk_guardrail
+from squeeze.search.tier1 import schedule_to_node_specs
+from squeeze.search.tier1_artifacts import ensure_tier1_candidate
+from squeeze.search.tier1_pipeline import (
+    _git_commit,
+    _inside_project,
+    _measure_stage1,
+    _require_reproducible_git_state,
+    _tier0_protocol,
+    load_tier1_config,
+)
+
+
+def _finite(values: Sequence[float], *, name: str) -> tuple[float, ...]:
+    result = tuple(float(value) for value in values)
+    if not result or any(not math.isfinite(value) for value in result):
+        raise ValueError(f"{name} must contain finite values")
+    return result
+
+
+def compare_active_results(
+    *,
+    learned_fitness: Sequence[float],
+    matched_random_fitness: Sequence[float],
+    historical_local_llm_fitness: float,
+) -> dict[str, object]:
+    learned = _finite(learned_fitness, name="learned_fitness")
+    random = _finite(matched_random_fitness, name="matched_random_fitness")
+    local_llm = float(historical_local_llm_fitness)
+    if not math.isfinite(local_llm):
+        raise ValueError("historical_local_llm_fitness must be finite")
+    learned_best = max(learned)
+    random_best = max(random)
+    accepted = learned_best > random_best and learned_best > local_llm
+    return {
+        "accepted": accepted,
+        "status": "learned-beats-baselines" if accepted else "bootstrap-no-strict-win",
+        "learned_best_fitness": learned_best,
+        "matched_random_best_fitness": random_best,
+        "historical_local_llm_best_fitness": local_llm,
+        "learned_minus_random": learned_best - random_best,
+        "learned_minus_local_llm": learned_best - local_llm,
+    }
+
+
+def _receipt(path: Path) -> dict[str, object]:
+    return {
+        "path": path.relative_to(PROJECT_ROOT).as_posix(),
+        "bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+    }
+
+
+def run_active_evaluation(
+    *,
+    config_path: Path,
+    source_report_path: Path,
+    dataset_path: Path,
+    manifest_path: Path,
+    ensemble_run_dirs: Sequence[Path],
+    output_path: Path,
+    learned_budget: int,
+    random_budget: int,
+    seed: int,
+) -> dict[str, Any]:
+    _require_reproducible_git_state()
+    config_path = _inside_project(config_path)
+    source_report_path = _inside_project(source_report_path)
+    dataset_path = _inside_project(dataset_path)
+    manifest_path = _inside_project(manifest_path)
+    output_path = _inside_project(output_path)
+    run_dirs = tuple(_inside_project(path) for path in ensemble_run_dirs)
+    before_disk = _disk_guardrail()
+    config = load_tier1_config(config_path)
+    source_report = json.loads(source_report_path.read_text(encoding="utf-8"))
+    if source_report.get("model", {}).get("id") != config.model_id:
+        raise ValueError("active source report model does not match config")
+    if source_report.get("model", {}).get("revision") != config.model_revision:
+        raise ValueError("active source report revision does not match config")
+
+    evaluations = source_report.get("evaluations")
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ValueError("active source report has no evaluations")
+    existing_fingerprints = {
+        str(evaluation["schedule_fingerprint"]) for evaluation in evaluations
+    }
+    ranked_parents = sorted(
+        evaluations,
+        key=lambda evaluation: (
+            float(evaluation["metrics"]["fitness"]),
+            str(evaluation["schedule_fingerprint"]),
+        ),
+        reverse=True,
+    )[:3]
+    parents = tuple(Schedule.from_dict(item["schedule"]) for item in ranked_parents)
+    scorer = CheckpointEnsemble(
+        run_dirs=run_dirs,
+        dataset_path=dataset_path,
+        manifest_path=manifest_path,
+        device="cpu",
+    )
+    selection = select_active_candidates(
+        parents=parents,
+        scorer=scorer,
+        existing_fingerprints=existing_fingerprints,
+        learned_budget=learned_budget,
+        random_budget=random_budget,
+        seed=seed,
+    )
+
+    tier0_protocol = _tier0_protocol(config)
+    data_cache = _prepare_tier0_data_cache(tier0_protocol)
+    assets = _prepare_tier0_assets(tier0_protocol, data_cache_path=data_cache)
+    reference_audit = ensure_reference_model(
+        snapshot_path=assets.snapshot_path,
+        model_path=REFERENCE_MODEL,
+        threads=config.threads,
+    )
+    reference_receipt = artifact_receipt(REFERENCE_MODEL, project_root=PROJECT_ROOT)
+    reference = source_report.get("reference", {})
+    logits = reference.get("fitness_logits_cache", {})
+    logits_identity = logits.get("identity", {})
+    if logits_identity.get("probe_sha256") != assets.probe_sha256:
+        raise ValueError("active probe does not match the source evaluator")
+    reference_cache_path = _inside_project(Path(str(logits.get("path") or "")))
+    if sha256_file(reference_cache_path) != logits.get("data_sha256"):
+        raise ValueError("active reference logits hash mismatch")
+    source_fp16 = reference.get("source_fp16", {})
+    source_bytes = int(source_fp16.get("bytes", 0))
+    reference_tok_per_s = float(
+        reference.get("stage1_fp32_target_cpu", {}).get("tok_per_s", 0.0)
+    )
+    if source_bytes <= 0 or reference_tok_per_s <= 0:
+        raise ValueError("active source size or speed reference is invalid")
+    weight_nodes = discover_weight_matmuls(
+        onnx.load(str(REFERENCE_MODEL), load_external_data=False)
+    )
+    if len(weight_nodes) != 49:
+        raise ValueError("active evaluator expected 49 weight nodes")
+
+    details_by_fingerprint: dict[str, dict[str, Any]] = {}
+
+    def evaluate(item: dict[str, object], arm: str) -> dict[str, object]:
+        schedule = item["schedule"]
+        if not isinstance(schedule, Schedule):
+            raise ValueError("active selection did not contain a typed schedule")
+        fingerprint = schedule.fingerprint()
+        details = details_by_fingerprint.get(fingerprint)
+        if details is None:
+            node_specs = schedule_to_node_specs(schedule, weight_nodes)
+            details = ensure_tier1_candidate(
+                schedule=schedule,
+                node_specs=node_specs,
+                reference_path=REFERENCE_MODEL,
+                reference_receipt=reference_receipt,
+            )
+            details_by_fingerprint[fingerprint] = details
+        kl, tok_per_s = _measure_stage1(
+            candidate_path=details["model_path"],
+            reference_cache_path=reference_cache_path,
+            probe_windows=assets.probe_windows,
+            config=config,
+            measure_speed=True,
+        )
+        artifact_bytes = int(details["artifact"]["total_bytes"])
+        fitness = (
+            config.size_weight * math.log2(source_bytes / artifact_bytes)
+            + config.speed_weight * math.log2(tok_per_s / reference_tok_per_s)
+            - config.kl_weight * kl
+        )
+        print(
+            f"active arm={arm} role={item['selection_role']} candidate={fingerprint[:12]} "
+            f"bytes={artifact_bytes} KL={kl:.9f} short_tok/s={tok_per_s:.3f} F1={fitness:.9f}",
+            flush=True,
+        )
+        return {
+            "arm": arm,
+            "selection_role": item["selection_role"],
+            "parent_fingerprint": item["parent_fingerprint"],
+            "predicted_fitness": item["predicted_fitness"],
+            "predicted_uncertainty": item["predicted_uncertainty"],
+            "schedule_fingerprint": fingerprint,
+            "schedule": schedule.canonical_dict(),
+            "metrics": {
+                "artifact_bytes": artifact_bytes,
+                "kl_divergence": kl,
+                "tok_per_s": tok_per_s,
+                "fitness": fitness,
+            },
+            "artifact": details["artifact"],
+            "artifact_manifest": details["artifact_manifest"],
+            "capability_audit": details["capability_audit"],
+            "node_specs": details["node_specs"],
+        }
+
+    measured: list[dict[str, object]] = []
+    for index in range(max(learned_budget, random_budget)):
+        if index < learned_budget:
+            measured.append(evaluate(selection["learned"][index], "learned"))
+        if index < random_budget:
+            measured.append(evaluate(selection["random"][index], "matched-random"))
+
+    historical_llm = [
+        float(item["metrics"]["fitness"])
+        for item in evaluations
+        if item.get("arm") == "local-llm"
+    ]
+    comparison = compare_active_results(
+        learned_fitness=tuple(
+            float(item["metrics"]["fitness"])
+            for item in measured
+            if item["arm"] == "learned"
+        ),
+        matched_random_fitness=tuple(
+            float(item["metrics"]["fitness"])
+            for item in measured
+            if item["arm"] == "matched-random"
+        ),
+        historical_local_llm_fitness=max(historical_llm),
+    )
+    ensemble_receipts = []
+    for run_dir in run_dirs:
+        report_path = run_dir / "report.json"
+        latest_path = run_dir / "latest.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        ensemble_receipts.append(
+            {
+                "run_dir": run_dir.relative_to(PROJECT_ROOT).as_posix(),
+                "report": _receipt(report_path),
+                "latest": _receipt(latest_path),
+                "model_tensor_sha256": report["model_tensor_sha256"],
+                "seed": report["config"]["training"]["seed"],
+                "arm": report["arm"],
+            }
+        )
+    immutable_payload: dict[str, Any] = {
+        "schema_version": 1,
+        "milestone": "M6L-learned-active-bootstrap",
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "status": comparison["status"],
+        "provenance": {
+            "git_commit": _git_commit(),
+            "config": _receipt(config_path),
+            "source_report": _receipt(source_report_path),
+            "dataset": _receipt(dataset_path),
+            "dataset_manifest": _receipt(manifest_path),
+            "seed": seed,
+        },
+        "model": source_report["model"],
+        "evaluator_identity": source_report["evaluation_identity"],
+        "reference": {
+            "artifact": reference_receipt,
+            "capability_audit": reference_audit,
+            "probe_sha256": assets.probe_sha256,
+            "source_fp16": source_fp16,
+            "reference_tok_per_s": reference_tok_per_s,
+        },
+        "ensemble": ensemble_receipts,
+        "selection": {
+            "learned_budget": learned_budget,
+            "matched_random_budget": random_budget,
+            "parent_fingerprints": [item["schedule_fingerprint"] for item in ranked_parents],
+            "policy": "50-percent-exploit-25-percent-uncertainty-remainder-novelty",
+        },
+        "evaluations": measured,
+        "comparison": comparison,
+        "disk_guardrails": {"before": before_disk, "after": _disk_guardrail()},
+    }
+    immutable_path = write_content_addressed_json(
+        output_path.parent,
+        "meta-optimizer-active-immutable",
+        immutable_payload,
+    )
+    report = {
+        **immutable_payload,
+        "immutable_snapshot": _receipt(immutable_path),
+    }
+    write_json_atomic(output_path, report)
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Evaluate learned SQUEEZE proposals")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source-report", type=Path, required=True)
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--ensemble-run", type=Path, action="append", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--learned-budget", type=int, default=4)
+    parser.add_argument("--random-budget", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=1729)
+    args = parser.parse_args()
+    report = run_active_evaluation(
+        config_path=args.config,
+        source_report_path=args.source_report,
+        dataset_path=args.dataset,
+        manifest_path=args.manifest,
+        ensemble_run_dirs=args.ensemble_run,
+        output_path=args.output,
+        learned_budget=args.learned_budget,
+        random_budget=args.random_budget,
+        seed=args.seed,
+    )
+    print(json.dumps({"status": report["status"], "comparison": report["comparison"]}, indent=2))
+    return 0 if report["comparison"]["accepted"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
