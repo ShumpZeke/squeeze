@@ -1,0 +1,387 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+from typing import Iterable, Mapping, Sequence
+
+
+SCHEMA_VERSION = 1
+OUTCOME_FIELDS = (
+    "artifact_bytes",
+    "kl_divergence",
+    "tok_per_s",
+    "fitness",
+    "perplexity_degradation_percent",
+)
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _sha256_json(value: object) -> str:
+    return _sha256_bytes(_canonical_json(value).encode("utf-8"))
+
+
+def _finite_number(value: object, *, field: str) -> int | float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number or null")
+    if not math.isfinite(float(value)):
+        raise ValueError(f"{field} must be finite")
+    return value
+
+
+@dataclass(frozen=True)
+class TrajectoryRecord:
+    example_id: str
+    schedule_fingerprint: str
+    split_group_id: str
+    source: Mapping[str, object]
+    target: Mapping[str, object]
+    lineage: Mapping[str, object]
+    action: Mapping[str, object]
+    action_tokens: tuple[str, ...]
+    outcomes: Mapping[str, int | float | bool | None | list[str]]
+    label_mask: Mapping[str, bool]
+
+    def to_dict(self, *, split: str) -> dict[str, object]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "example_id": self.example_id,
+            "split_group_id": self.split_group_id,
+            "split": split,
+            "source": dict(self.source),
+            "target": dict(self.target),
+            "lineage": dict(self.lineage),
+            "action": dict(self.action),
+            "action_tokens": list(self.action_tokens),
+            "outcome": dict(self.outcomes),
+            "label_mask": dict(self.label_mask),
+        }
+
+
+def _lineage_roots(evaluations: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    parents: dict[str, str | None] = {}
+    for evaluation in evaluations:
+        fingerprint = str(evaluation.get("schedule_fingerprint") or "")
+        if not fingerprint:
+            raise ValueError("evaluation is missing schedule_fingerprint")
+        parent = evaluation.get("parent_fingerprint")
+        parents[fingerprint] = str(parent) if parent else None
+
+    roots: dict[str, str] = {}
+    for fingerprint in parents:
+        current = fingerprint
+        visited: set[str] = set()
+        while parents.get(current) in parents:
+            if current in visited:
+                raise ValueError(f"lineage cycle at {fingerprint}")
+            visited.add(current)
+            parent = parents[current]
+            if parent is None:
+                break
+            current = parent
+        roots[fingerprint] = current
+    return roots
+
+
+def _action_tokens(evaluation: Mapping[str, object]) -> tuple[str, ...]:
+    node_specs = evaluation.get("node_specs")
+    if not isinstance(node_specs, Mapping) or not node_specs:
+        raise ValueError("evaluation is missing node_specs")
+    tokens = tuple(str(node_specs[path]) for path in sorted(node_specs, key=str))
+    if any(not token for token in tokens):
+        raise ValueError("node_specs contains an empty action")
+    return tokens
+
+
+def extract_onnx_trajectories(report_path: Path) -> tuple[TrajectoryRecord, ...]:
+    """Extract one coherent ONNX evaluator domain without inventing labels."""
+
+    report_path = Path(report_path)
+    raw = report_path.read_bytes()
+    try:
+        report = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid report JSON: {report_path}") from exc
+    evaluations = report.get("evaluations")
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ValueError("report must contain a non-empty evaluations list")
+    if not all(isinstance(item, Mapping) for item in evaluations):
+        raise ValueError("every evaluation must be an object")
+
+    source_sha256 = _sha256_bytes(raw)
+    evaluation_identity = str(report.get("evaluation_identity") or "")
+    if not evaluation_identity:
+        raise ValueError("report is missing evaluation_identity")
+    roots = _lineage_roots(evaluations)
+    model = report.get("model") if isinstance(report.get("model"), Mapping) else {}
+    provenance = (
+        report.get("provenance")
+        if isinstance(report.get("provenance"), Mapping)
+        else {}
+    )
+    dataset = report.get("dataset") if isinstance(report.get("dataset"), Mapping) else {}
+
+    records: list[TrajectoryRecord] = []
+    seen: dict[tuple[str, str], str] = {}
+    for index, evaluation in enumerate(evaluations):
+        fingerprint = str(evaluation["schedule_fingerprint"])
+        schedule = evaluation.get("schedule")
+        if not isinstance(schedule, Mapping):
+            raise ValueError(f"evaluation {fingerprint} is missing a schedule")
+        metrics = evaluation.get("metrics")
+        if not isinstance(metrics, Mapping):
+            raise ValueError(f"evaluation {fingerprint} is missing metrics")
+
+        outcomes: dict[str, int | float | bool | None | list[str]] = {}
+        label_mask: dict[str, bool] = {}
+        for field in OUTCOME_FIELDS:
+            value = _finite_number(metrics.get(field), field=field)
+            outcomes[field] = value
+            label_mask[field] = value is not None
+        capability = evaluation.get("capability_audit")
+        capability_accepted = bool(
+            isinstance(capability, Mapping) and capability.get("accepted") is True
+        )
+        outcomes["hard_rejected"] = not capability_accepted
+        outcomes["rejection_reasons"] = [] if capability_accepted else ["capability-rejected"]
+
+        tokens = _action_tokens(evaluation)
+        root = roots[fingerprint]
+        parent = evaluation.get("parent_fingerprint")
+        arm = str(evaluation.get("arm") or "unknown")
+        action = {
+            "family": "onnx-node-mixed-precision",
+            "schedule_fingerprint": fingerprint,
+            "operations": schedule.get("blocks", []),
+            "raw_schedule": dict(schedule),
+        }
+        target = {
+            "model_id": str(model.get("id") or schedule.get("model_id") or ""),
+            "model_revision": str(
+                model.get("revision") or schedule.get("model_revision") or ""
+            ),
+            "target_runtime": str(schedule.get("target_runtime") or "onnxruntime-cpu"),
+            "evaluation_identity": evaluation_identity,
+            "probe_sha256": str(dataset.get("probe_sha256") or ""),
+        }
+        lineage = {
+            "arm": arm,
+            "parent_fingerprint": str(parent) if parent else None,
+            "root_fingerprint": root,
+        }
+        observation_identity = {
+            "evaluation_identity": evaluation_identity,
+            "schedule_fingerprint": fingerprint,
+            "action_tokens": tokens,
+            "outcomes": outcomes,
+            "label_mask": label_mask,
+        }
+        payload_hash = _sha256_json(observation_identity)
+        duplicate_key = (evaluation_identity, fingerprint)
+        previous = seen.get(duplicate_key)
+        if previous is not None:
+            if previous != payload_hash:
+                raise ValueError(
+                    f"conflicting duplicate for schedule {fingerprint} and evaluator "
+                    f"{evaluation_identity}"
+                )
+            continue
+        seen[duplicate_key] = payload_hash
+        example_id = payload_hash
+        split_group_id = _sha256_json(
+            {
+                "kind": "lineage-root",
+                "evaluation_identity": evaluation_identity,
+                "model_revision": target["model_revision"],
+                "root_fingerprint": root,
+            }
+        )
+        records.append(
+            TrajectoryRecord(
+                example_id=example_id,
+                schedule_fingerprint=fingerprint,
+                split_group_id=split_group_id,
+                source={
+                    "path": report_path.as_posix(),
+                    "sha256": source_sha256,
+                    "json_pointer": f"/evaluations/{index}",
+                    "source_commit": str(provenance.get("source_commit") or ""),
+                    "verification": "static-only",
+                    "fidelity": "search-probe",
+                },
+                target=target,
+                lineage=lineage,
+                action=action,
+                action_tokens=tokens,
+                outcomes=outcomes,
+                label_mask=label_mask,
+            )
+        )
+    return tuple(records)
+
+
+def _split_targets(record_count: int) -> dict[str, int]:
+    if record_count < 3:
+        raise ValueError("at least three records are required for train/validation/test")
+    train = max(1, int(record_count * 0.70))
+    validation = max(1, round(record_count * 0.15))
+    test = record_count - train - validation
+    if test < 1:
+        train -= 1 - test
+        test = 1
+    return {"train": train, "validation": validation, "test": test}
+
+
+def assign_lineage_splits(
+    records: Sequence[TrajectoryRecord], *, seed: int
+) -> dict[str, str]:
+    """Assign whole lineage groups while minimizing distance to a 70/15/15 split."""
+
+    if not records:
+        raise ValueError("cannot split an empty dataset")
+    by_group: dict[str, list[TrajectoryRecord]] = {}
+    for record in records:
+        by_group.setdefault(record.split_group_id, []).append(record)
+    if len(by_group) < 3:
+        raise ValueError("at least three lineage groups are required")
+
+    def group_order(item: tuple[str, list[TrajectoryRecord]]) -> tuple[int, str]:
+        group_id, members = item
+        tie = _sha256_json({"seed": seed, "group": group_id})
+        return (-len(members), tie)
+
+    groups = sorted(by_group.items(), key=group_order)
+    targets = _split_targets(len(records))
+    split_names = ("train", "validation", "test")
+
+    # DP states track train/validation counts; test is implied. Keeping one
+    # assignment per state makes the result deterministic and inexpensive.
+    states: dict[tuple[int, int], tuple[str, ...]] = {(0, 0): ()}
+    consumed = 0
+    for _, members in groups:
+        size = len(members)
+        next_states: dict[tuple[int, int], tuple[str, ...]] = {}
+        for (train_count, validation_count), assignment in states.items():
+            for split in split_names:
+                new_train = train_count + (size if split == "train" else 0)
+                new_validation = validation_count + (
+                    size if split == "validation" else 0
+                )
+                new_test = consumed + size - new_train - new_validation
+                if new_train > targets["train"] or new_validation > targets["validation"]:
+                    continue
+                if new_test > targets["test"]:
+                    continue
+                key = (new_train, new_validation)
+                candidate = assignment + (split,)
+                current = next_states.get(key)
+                if current is None or candidate < current:
+                    next_states[key] = candidate
+        consumed += size
+        if next_states:
+            states = next_states
+            continue
+
+        # Exact capacities may be impossible for indivisible groups. Retain all
+        # states without caps and select the closest final allocation below.
+        states = {(0, 0): ()}
+        consumed = 0
+        for _, fallback_members in groups:
+            fallback_size = len(fallback_members)
+            expanded: dict[tuple[int, int], tuple[str, ...]] = {}
+            for (train_count, validation_count), assignment in states.items():
+                for split in split_names:
+                    key = (
+                        train_count + (fallback_size if split == "train" else 0),
+                        validation_count
+                        + (fallback_size if split == "validation" else 0),
+                    )
+                    candidate = assignment + (split,)
+                    current = expanded.get(key)
+                    if current is None or candidate < current:
+                        expanded[key] = candidate
+            states = expanded
+            consumed += fallback_size
+        break
+
+    def state_score(item: tuple[tuple[int, int], tuple[str, ...]]) -> tuple[object, ...]:
+        (train_count, validation_count), assignment = item
+        test_count = len(records) - train_count - validation_count
+        counts = (train_count, validation_count, test_count)
+        empty_penalty = sum(count == 0 for count in counts)
+        distance = sum(
+            abs(count - targets[name]) for count, name in zip(counts, split_names)
+        )
+        return (empty_penalty, distance, assignment)
+
+    (_, _), chosen = min(states.items(), key=state_score)
+    result: dict[str, str] = {}
+    for (group_id, members), split in zip(groups, chosen):
+        for record in members:
+            result[record.example_id] = split
+    return result
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def write_dataset(
+    *,
+    source_report: Path,
+    output_path: Path,
+    manifest_path: Path,
+    split_seed: int,
+) -> dict[str, object]:
+    records = extract_onnx_trajectories(source_report)
+    splits = assign_lineage_splits(records, seed=split_seed)
+    ordered = sorted(records, key=lambda record: record.example_id)
+    lines = [
+        _canonical_json(record.to_dict(split=splits[record.example_id]))
+        for record in ordered
+    ]
+    dataset_payload = ("\n".join(lines) + "\n").encode("utf-8")
+    output_path = Path(output_path)
+    manifest_path = Path(manifest_path)
+    _atomic_write(output_path, dataset_payload)
+
+    split_counts = {name: 0 for name in ("train", "validation", "test")}
+    for split in splits.values():
+        split_counts[split] += 1
+    source_bytes = Path(source_report).read_bytes()
+    manifest: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "records": len(records),
+        "split_seed": split_seed,
+        "split_strategy": "parent-lineage-root-size-balanced-70-15-15",
+        "split_counts": split_counts,
+        "source": {
+            "path": Path(source_report).as_posix(),
+            "sha256": _sha256_bytes(source_bytes),
+        },
+        "dataset_path": output_path.as_posix(),
+        "dataset_sha256": _sha256_bytes(dataset_payload),
+    }
+    manifest_payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(
+        "utf-8"
+    )
+    _atomic_write(manifest_path, manifest_payload)
+    return manifest

@@ -1,0 +1,32 @@
+schema_version = 1
+
+[data]
+dataset_path = "../artifacts/meta_optimizer/trajectories-v1.jsonl"
+manifest_path = "../artifacts/meta_optimizer/trajectories-v1.manifest.json"
+run_dir = "../artifacts/meta_optimizer/runs/full-seed1729"
+
+[model]
+d_model = 128
+nhead = 4
+encoder_layers = 4
+dim_feedforward = 512
+dropout = 0.0
+
+[training]
+seed = 1729
+total_steps = 500
+batch_size = 32
+learning_rate = 0.0003
+weight_decay = 0.01
+warmup_steps = 15
+mask_probability = 0.15
+checkpoint_interval = 25
+device = "cuda"
+dtype = "bfloat16"
+arm = "full"
+
+[objective]
+metric_weight = 1.0
+masked_weight = 0.5
+ranking_weight = 0.25
+ranking_margin = 0.0

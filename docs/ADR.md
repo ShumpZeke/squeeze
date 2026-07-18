@@ -171,6 +171,46 @@ The proposer curriculum follows the tier ladder: one Pythia-160M block, whole-mo
 
 The local search engine is small but is project-critical code and needs unit tests for deterministic replay, repair, cell replacement, migration, arm budgets, checkpoint interruption, and resume. Compression and inference stay behind adapters. The LLM can suggest a schedule but cannot define metrics, bypass validation, execute code, or overwrite an elite.
 
+## ADR-4 - Learned meta-optimizer
+
+### Context
+
+The owner clarified that SQUEEZE must learn an optimizer which discovers schedules for other models, rather than treating the compressed Pythia target as the trained product. The existing evolutionary loop remains useful as the environment, typed action generator, evaluator, and source of measured trajectories, but random mutation and an unchanged language-model proposer are baselines rather than the final optimizer.
+
+The current evidence is a bootstrap dataset, not a generalization benchmark. There are 93 measured observations across several evaluator protocols, but only the 45 candidates in `reports/tier1.json` share one coherent action space and evaluator identity. Those 45 candidates form 11 parent-lineage components with 34 resolved parent-to-child transitions. All use Pythia-160M, and their observed generic actions cover only INT4 block sizes 128/256 and dynamic INT8. GGUF and joint-drop evidence use different protocols and cannot be naively pooled with the ONNX rewards.
+
+### Decision
+
+Build a schedule-native Transformer in local PyTorch before adapting a general-purpose language model. Its input is the ordered target graph: one token per compressible node, categorical operation and backend embeddings, normalized layer position and role, static tensor/model features when present, an evaluator-domain token, and explicit hardware/budget conditioning. Unsupported actions remain masked by the ADR-1 capability registry.
+
+The first shared encoder has four layers, width 128, four attention heads, and a 512-wide feed-forward path, approximately 0.8 million parameters. It has three jointly trained outputs:
+
+1. a masked-operation head for self-supervised schedule reconstruction and legality learning;
+2. a multi-metric surrogate for artifact bytes, KL, CPU throughput, fitness, and feasibility, with missing-label masks;
+3. a ranking/value head trained on within-protocol measured pairs and improving parent-child transitions.
+
+The learned proposer initially generates legal candidates through the existing typed mutation/action space and uses the surrogate to rank them. It does not emit executable code and it never overrides capability, quality, artifact, or runtime gates. After the bootstrap proves the pipeline, run physically serialized 0.8M, approximately 4M, and approximately 15M scaling arms under identical data, steps, and seeds. Fifteen million parameters is the upper initial architecture, not a promise that the largest arm wins; promotion is entirely evidence-driven.
+
+The canonical trajectory format is versioned JSONL with one row per observation. It binds source path/hash/JSON pointer and verification state; target model, data, runtime, toolchain, hardware, and evaluator identity; lineage arm/parent/root; canonical action; raw outcome values and label-presence masks; hard-reject reasons; and reward version/components. Raw outcomes are authoritative and reward is derived during training. Immutable copies and repeated action/runtime observations are not silently duplicated or overwritten.
+
+The bootstrap split is deterministic and grouped by parent-lineage root, never by individual schedule: 31 train, 7 validation, and 7 test candidates for the current ONNX report. This prevents a parent and its one-target child from crossing splits. No cross-model claim is allowed until an outer test contains an unseen model revision or architecture. GGUF, joint-drop, baselines, and Stage-2 remeasurements remain separately identified auxiliary domains; provisional or partial labels are masked rather than filled in.
+
+Training is a serialized tournament because the RTX 3050 has 8 GiB VRAM. The arms are supervised metric/ranking only, supervised plus masked-schedule learning, and the full masked plus metric plus pairwise/transition objective. Synthetic legal schedules may supply masked reconstruction, constraint, analytic byte, and contrastive targets. They may not supply invented KL, perplexity, throughput, or terminal rewards. DPO, IQL, SAC, or PPO cannot make a promotion claim on the current 45-example protocol; preference/offline-RL stages open only after at least 250 unique real evaluations, and online policy optimization remains anchored to real evaluator audits.
+
+Every run fingerprints the config and dataset, seeds CPU and CUDA, records raw per-objective losses and held-out metrics, and writes atomic immutable checkpoints containing model, optimizer, scheduler, step, tournament arm, and CPU/CUDA RNG state. An interrupted/resumed run must reproduce the uninterrupted final tensor hash at the same step. The first learned milestone passes only when the dataset audit and resume proof pass and the learned ranker beats deterministic random selection plus the historical unchanged local-LLM arm on a lineage-held-out offline proposal test. This is a pipeline/bootstrap claim only; target-model improvement still requires new candidates to pass the unchanged real evaluator.
+
+### Alternatives considered
+
+- **Fine-tuning the cached Qwen GGUF** is impossible because the local file is an inference artifact, not trainable weights.
+- **Downloading and LoRA-tuning Qwen2.5-0.5B immediately** was deferred because the official trainable snapshot is about 953 MiB while the coherent dataset contains only 45 observations; a text model would spend capacity on serialization and overfit before establishing that the schedule representation learns.
+- **Training every method concurrently** was rejected because competing GPU jobs would reduce effective memory and contaminate timing. Data preparation can run concurrently, while GPU arms use identical serialized budgets.
+- **Treating all 93 observations as exchangeable** was rejected because ONNX, GGUF, joint-drop, and Stage-2 measurements use different action and evaluator protocols.
+- **Zero-data proxy rewards as benchmark truth** were rejected because analytic or weight-only proxies do not establish downstream quality or real runtime behavior.
+
+### Consequences
+
+The learned system is an additional proposal arm inside the existing guarded loop, not a replacement for real measurements. The first smoke can train quickly without a package install or model download, while the data collector and active-learning loop become the main path to strength. Scaling to a 15M policy, Qwen LoRA, preference optimization, or offline RL is gated by held-out evidence and real-label count rather than enthusiasm.
+
 ## Dependency trace
 
 Every selected external component maps to a Phase 2 row above. Versions and hashes are pinned only when the milestone first installs them, after a clean resolver and smoke test on this machine.
@@ -187,5 +227,6 @@ Every selected external component maps to a Phase 2 row above. Versions and hash
 | ONNX export/runtime fallback | ONNX Runtime | Runtime row | M7 | Adopted but deferred until Tier 1. |
 | Downstream task evaluation | lm-evaluation-harness | Evaluation row | M7 | Adopted but deferred until Tier 1. |
 | Local semantic mutation | LM Studio HTTP endpoint | ADR-3 loop contract; no library required | M6 | Use schema-constrained HTTP; endpoint readiness test pending. |
+| Learned schedule policy and surrogate | Local PyTorch Transformer | ADR-4 learned meta-optimizer | M6L | Chosen; no new dependency or model download for the first smoke. |
 
 The initial M3 environment must contain only PyTorch, Transformers, Datasets, psutil, pytest, and their resolver-required transitive dependencies. Compression/search/export packages wait for their owning milestone so Tier 0 can expose dependency and measurement failures without a speculative stack hiding them.
