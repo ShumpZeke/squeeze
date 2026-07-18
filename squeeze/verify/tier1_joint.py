@@ -185,12 +185,18 @@ def verify_tier1_joint(
                 raise ValueError("Tier 1 joint verifier rebuilt imatrix byte count changed")
             if sha256_file(rebuilt_imatrix) != recorded_imatrix["sha256"]:
                 raise ValueError("Tier 1 joint verifier rebuilt imatrix hash changed")
+            canonical_imatrix = _project_path(recorded_imatrix["path"])
+            if canonical_imatrix != config.imatrix_path:
+                raise ValueError("Tier 1 joint verifier imatrix path drifted from config")
 
             dynamic_path = root / "dynamic.gguf"
             dynamic_quant = _quantize_imatrix(
                 config,
                 source=config.source_path,
-                imatrix=rebuilt_imatrix,
+                # llama-quantize embeds the imatrix input path in GGUF metadata.
+                # The rebuilt file proved identical; use its canonical bound path
+                # so byte-for-byte replay includes the same provenance metadata.
+                imatrix=canonical_imatrix,
                 destination=dynamic_path,
             )
             recorded_dynamic = report["dynamic_baseline"]
