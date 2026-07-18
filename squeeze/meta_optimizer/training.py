@@ -50,6 +50,7 @@ class TrainingConfig:
     device: str = "cuda"
     dtype: str = "bfloat16"
     arm: str = "full"
+    fitness_aggregation: str = "observation"
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,8 @@ def _strict_section(
     document: Mapping[str, object],
     name: str,
     allowed: set[str],
+    *,
+    optional: set[str] | None = None,
 ) -> Mapping[str, object]:
     section = document.get(name)
     if not isinstance(section, Mapping):
@@ -93,7 +96,7 @@ def _strict_section(
     unknown = sorted(set(section) - allowed)
     if unknown:
         raise ValueError(f"unknown {name} keys: {', '.join(unknown)}")
-    missing = sorted(allowed - set(section))
+    missing = sorted(allowed - set(section) - (optional or set()))
     if missing:
         raise ValueError(f"missing {name} keys: {', '.join(missing)}")
     return section
@@ -138,7 +141,9 @@ def load_experiment_config(
             "device",
             "dtype",
             "arm",
+            "fitness_aggregation",
         },
+        optional={"fitness_aggregation"},
     )
     objective_values = _strict_section(
         document,
@@ -161,6 +166,13 @@ def load_experiment_config(
         raise ValueError("synthetic_probability must be in [0, 1]")
     if config.training.checkpoint_interval < 1:
         raise ValueError("checkpoint_interval must be positive")
+    if config.training.fitness_aggregation not in {
+        "observation",
+        "minimum-by-action",
+    }:
+        raise ValueError(
+            "training.fitness_aggregation must be observation or minimum-by-action"
+        )
     if any(
         weight < 0
         for weight in (
@@ -202,7 +214,12 @@ def _transform_metric(field: str, value: float) -> float:
     return value
 
 
-def _load_data(dataset_path: Path, manifest_path: Path) -> tuple[_PreparedData, str]:
+def _load_data(
+    dataset_path: Path,
+    manifest_path: Path,
+    *,
+    fitness_aggregation: str = "observation",
+) -> tuple[_PreparedData, str]:
     dataset_payload = Path(dataset_path).read_bytes()
     dataset_sha256 = _hash_bytes(dataset_payload)
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -263,6 +280,23 @@ def _load_data(dataset_path: Path, manifest_path: Path) -> tuple[_PreparedData, 
             raw_targets[row_index, metric_index] = transformed
             metric_mask[row_index, metric_index] = True
 
+    if fitness_aggregation not in {"observation", "minimum-by-action"}:
+        raise ValueError("fitness_aggregation must be observation or minimum-by-action")
+    fitness_index = METRIC_FIELDS.index("fitness")
+    if fitness_aggregation == "minimum-by-action":
+        minima: dict[tuple[str, ...], float] = {}
+        for index in splits["train"]:
+            if not metric_mask[index, fitness_index]:
+                continue
+            key = tuple(str(token) for token in rows[index]["action_tokens"])
+            value = float(raw_targets[index, fitness_index])
+            minima[key] = min(minima.get(key, value), value)
+        for index in splits["train"]:
+            if not metric_mask[index, fitness_index]:
+                continue
+            key = tuple(str(token) for token in rows[index]["action_tokens"])
+            raw_targets[index, fitness_index] = minima[key]
+
     train_indices = torch.tensor(splits["train"], dtype=torch.long)
     means = torch.zeros(len(METRIC_FIELDS), dtype=torch.float32)
     scales = torch.ones(len(METRIC_FIELDS), dtype=torch.float32)
@@ -276,7 +310,6 @@ def _load_data(dataset_path: Path, manifest_path: Path) -> tuple[_PreparedData, 
         scales[metric_index] = scale if scale > 1e-6 else 1.0
     targets = (raw_targets - means) / scales
     targets = torch.where(metric_mask, targets, torch.zeros_like(targets))
-    fitness_index = METRIC_FIELDS.index("fitness")
     fitness = raw_targets[:, fitness_index]
     fitness_mask = metric_mask[:, fitness_index]
     return (
@@ -529,7 +562,11 @@ def train_experiment(
     stop_after: int | None = None,
 ) -> dict[str, object]:
     started = time.perf_counter()
-    data, dataset_sha256 = _load_data(dataset_path, manifest_path)
+    data, dataset_sha256 = _load_data(
+        dataset_path,
+        manifest_path,
+        fitness_aggregation=config.training.fitness_aggregation,
+    )
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     target_step = config.training.total_steps if stop_after is None else stop_after

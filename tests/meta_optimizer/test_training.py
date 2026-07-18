@@ -204,6 +204,7 @@ ranking_margin = 0.0
 
     loaded, paths = load_experiment_config(config_path)
     assert loaded.model.d_model == 32
+    assert loaded.training.fitness_aggregation == "observation"
     assert paths["dataset_path"] == tmp_path / "data" / "trajectories.jsonl"
     assert paths["run_dir"] == tmp_path / "runs" / "full"
 
@@ -236,3 +237,24 @@ def test_zero_data_rows_supply_masked_targets_but_never_fake_metrics(
     assert batch.masked_action_targets.ne(-100).any()
     assert not batch.metric_mask.any()
     assert not batch.fitness_mask.any()
+
+
+def test_minimum_by_action_fitness_aggregation_is_train_only(tmp_path: Path) -> None:
+    dataset, manifest = _write_dataset(tmp_path)
+
+    observed, _ = _load_data(dataset, manifest)
+    robust, _ = _load_data(
+        dataset,
+        manifest,
+        fitness_aggregation="minimum-by-action",
+    )
+
+    # Rows 0, 3, and 6 have identical action sequences in the training split.
+    assert [float(observed.fitness[index]) for index in (0, 3, 6)] == pytest.approx(
+        [0.0, 0.5, 1.0]
+    )
+    assert [float(robust.fitness[index]) for index in (0, 3, 6)] == pytest.approx(
+        [0.0, 0.0, 0.0]
+    )
+    # Held-out targets are never rewritten using training observations.
+    assert float(robust.fitness[8]) == pytest.approx(float(observed.fitness[8]))
