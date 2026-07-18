@@ -6,6 +6,7 @@ import pytest
 from squeeze.search.tier1 import INT4_128, INT4_256, build_schedule, pythia_weight_layout
 from squeeze.meta_optimizer.outer import (
     TokenizerContract,
+    _fp16_equivalent_source_receipt,
     _verify_shared_tokenizer,
     compare_outer_results,
     load_outer_config,
@@ -24,6 +25,33 @@ def _evaluation(arm: str, fitness: float, schedule) -> dict:
         "schedule": schedule.canonical_dict(),
         "metrics": {"fitness": fitness},
     }
+
+
+def test_fp16_equivalent_source_receipt_normalizes_float_storage(tmp_path: Path) -> None:
+    import torch
+    from safetensors.torch import save_file
+
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    source = snapshot / "model.safetensors"
+    save_file(
+        {
+            "float_weights": torch.arange(6, dtype=torch.float32).reshape(2, 3),
+            "byte_metadata": torch.tensor([1, 2, 3], dtype=torch.uint8),
+        },
+        source,
+    )
+
+    receipt = _fp16_equivalent_source_receipt(snapshot, project_root=tmp_path)
+
+    assert receipt["size_reference"] == "fp16-equivalent-tensor-bytes"
+    assert receipt["bytes"] == (6 * 2) + (3 * 1)
+    assert receipt["tensor_count"] == 2
+    assert receipt["elements_by_dtype"] == {"F32": 6, "U8": 3}
+    assert receipt["normalized_bytes_by_dtype"] == {"F32": 12, "U8": 3}
+    assert receipt["actual_file"]["path"] == "snapshot/model.safetensors"
+    assert receipt["actual_file"]["bytes"] == source.stat().st_size
+    assert len(receipt["actual_file"]["sha256"]) == 64
 
 
 def test_outer_config_requires_two_pinned_unseen_revisions(tmp_path: Path) -> None:

@@ -1,10 +1,14 @@
 import math
+from pathlib import Path
 import statistics
 
 import pytest
 
 from squeeze.meta_optimizer.outer import compare_outer_results
-from squeeze.verify.meta_optimizer_outer import validate_outer_metrics
+from squeeze.verify.meta_optimizer_outer import (
+    _verify_fp16_equivalent_source,
+    validate_outer_metrics,
+)
 
 
 def _candidate(role: str, speeds: tuple[float, ...], *, reference_speed: float) -> dict:
@@ -83,3 +87,36 @@ def test_outer_validator_recomputes_every_sample_summary_and_revision() -> None:
     report["revisions"][0]["candidates"][0]["samples"][0]["fitness"] += 0.01
     with pytest.raises(ValueError, match="sample fitness"):
         validate_outer_metrics(report)
+
+
+def test_outer_verifier_independently_recomputes_fp16_equivalent_bytes(
+    tmp_path: Path,
+) -> None:
+    import torch
+    from safetensors.torch import save_file
+
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    source = snapshot / "model.safetensors"
+    save_file({"weights": torch.ones((2, 4), dtype=torch.float32)}, source)
+    from squeeze.baselines.onnx_artifacts import sha256_file
+
+    receipt = {
+        "size_reference": "fp16-equivalent-tensor-bytes",
+        "bytes": 16,
+        "tensor_count": 1,
+        "elements_by_dtype": {"F32": 8},
+        "normalized_bytes_by_dtype": {"F32": 16},
+        "actual_file": {
+            "path": "snapshot/model.safetensors",
+            "bytes": source.stat().st_size,
+            "sha256": sha256_file(source),
+        },
+    }
+
+    verified_path = _verify_fp16_equivalent_source(receipt, project_root=tmp_path)
+    assert verified_path == source
+
+    receipt["bytes"] = 32
+    with pytest.raises(ValueError, match="FP16-equivalent"):
+        _verify_fp16_equivalent_source(receipt, project_root=tmp_path)

@@ -30,7 +30,6 @@ from squeeze.search.pipeline import (
     PROJECT_ROOT,
     _disk_guardrail,
     _reference_cache,
-    _source_fp16_receipt,
 )
 from squeeze.search.tier1 import (
     PrecisionSpec,
@@ -249,6 +248,74 @@ def _receipt(path: Path) -> dict[str, object]:
     }
 
 
+def _fp16_equivalent_source_receipt(
+    snapshot_path: Path,
+    *,
+    project_root: Path = PROJECT_ROOT,
+) -> dict[str, object]:
+    """Describe a checkpoint using FP16-equivalent tensor payload bytes.
+
+    Pythia's intermediate revisions are serialized as FP32 even though the
+    accepted inner evaluator uses an FP16 checkpoint. Normalizing floating
+    tensors to two bytes per element keeps the outer size baseline comparable
+    without silently treating an on-disk FP32 encoding as a larger model.
+    """
+    from safetensors import safe_open
+
+    root = Path(project_root).resolve()
+    source = (Path(snapshot_path).resolve() / "model.safetensors").resolve()
+    try:
+        relative_path = source.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise ValueError(f"outer source checkpoint escapes project root: {source}") from exc
+    if not source.is_file() or source.stat().st_size <= 0:
+        raise FileNotFoundError("Pinned outer safetensors source is missing")
+
+    normalized_width = {
+        "BOOL": 1,
+        "I8": 1,
+        "U8": 1,
+        "I16": 2,
+        "U16": 2,
+        "I32": 4,
+        "U32": 4,
+        "I64": 8,
+        "U64": 8,
+        "F16": 2,
+        "BF16": 2,
+        "F32": 2,
+        "F64": 2,
+    }
+    elements_by_dtype: dict[str, int] = {}
+    tensor_count = 0
+    with safe_open(source, framework="pt", device="cpu") as handle:
+        for name in handle.keys():
+            tensor = handle.get_slice(name)
+            dtype = str(tensor.get_dtype())
+            if dtype not in normalized_width:
+                raise ValueError(f"Unsupported outer checkpoint dtype: {dtype}")
+            elements = math.prod(int(dimension) for dimension in tensor.get_shape())
+            elements_by_dtype[dtype] = elements_by_dtype.get(dtype, 0) + elements
+            tensor_count += 1
+
+    normalized_bytes_by_dtype = {
+        dtype: elements * normalized_width[dtype]
+        for dtype, elements in sorted(elements_by_dtype.items())
+    }
+    return {
+        "size_reference": "fp16-equivalent-tensor-bytes",
+        "bytes": sum(normalized_bytes_by_dtype.values()),
+        "tensor_count": tensor_count,
+        "elements_by_dtype": dict(sorted(elements_by_dtype.items())),
+        "normalized_bytes_by_dtype": normalized_bytes_by_dtype,
+        "actual_file": {
+            "path": relative_path,
+            "bytes": source.stat().st_size,
+            "sha256": sha256_file(source),
+        },
+    }
+
+
 def _resolve_receipt_path(receipt: Mapping[str, object]) -> Path:
     path = _inside_project(Path(str(receipt.get("path") or "")))
     if not path.is_file():
@@ -452,11 +519,7 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
             threads=tier1_config.threads,
         )
         reference_receipt = artifact_receipt(reference_path, project_root=PROJECT_ROOT)
-        source_fp16_raw = _source_fp16_receipt(snapshot_path)
-        source_fp16 = {
-            **source_fp16_raw,
-            "path": (snapshot_path / "model.safetensors").relative_to(PROJECT_ROOT).as_posix(),
-        }
+        source_fp16 = _fp16_equivalent_source_receipt(snapshot_path)
         reference_cache_path, reference_cache_manifest = _reference_cache(
             reference_path=reference_path,
             reference_receipt=reference_receipt,

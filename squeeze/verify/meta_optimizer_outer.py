@@ -34,6 +34,75 @@ def _finite(value: object, *, name: str) -> float:
     return result
 
 
+def _verify_fp16_equivalent_source(
+    receipt: object,
+    *,
+    project_root: Path = PROJECT_ROOT,
+) -> Path:
+    """Independently recompute the outer checkpoint's normalized size receipt."""
+    from safetensors import safe_open
+
+    if not isinstance(receipt, Mapping):
+        raise ValueError("outer FP16-equivalent source receipt is missing")
+    actual = receipt.get("actual_file")
+    if not isinstance(actual, Mapping):
+        raise ValueError("outer FP16-equivalent source file receipt is missing")
+    root = Path(project_root).resolve()
+    path = (root / str(actual.get("path") or "")).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("outer FP16-equivalent source path escapes project root") from exc
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    if path.stat().st_size != int(actual.get("bytes", -1)):
+        raise ValueError("outer FP16-equivalent source file byte count changed")
+    if sha256_file(path) != actual.get("sha256"):
+        raise ValueError("outer FP16-equivalent source file hash changed")
+
+    normalized_width = {
+        "BOOL": 1,
+        "I8": 1,
+        "U8": 1,
+        "I16": 2,
+        "U16": 2,
+        "I32": 4,
+        "U32": 4,
+        "I64": 8,
+        "U64": 8,
+        "F16": 2,
+        "BF16": 2,
+        "F32": 2,
+        "F64": 2,
+    }
+    elements_by_dtype: dict[str, int] = {}
+    tensor_count = 0
+    with safe_open(path, framework="pt", device="cpu") as handle:
+        for name in handle.keys():
+            tensor = handle.get_slice(name)
+            dtype = str(tensor.get_dtype())
+            if dtype not in normalized_width:
+                raise ValueError(f"Unsupported outer checkpoint dtype: {dtype}")
+            elements = math.prod(int(dimension) for dimension in tensor.get_shape())
+            elements_by_dtype[dtype] = elements_by_dtype.get(dtype, 0) + elements
+            tensor_count += 1
+    normalized_bytes_by_dtype = {
+        dtype: elements * normalized_width[dtype]
+        for dtype, elements in sorted(elements_by_dtype.items())
+    }
+    expected = {
+        "size_reference": "fp16-equivalent-tensor-bytes",
+        "bytes": sum(normalized_bytes_by_dtype.values()),
+        "tensor_count": tensor_count,
+        "elements_by_dtype": dict(sorted(elements_by_dtype.items())),
+        "normalized_bytes_by_dtype": normalized_bytes_by_dtype,
+        "actual_file": dict(actual),
+    }
+    if dict(receipt) != expected:
+        raise ValueError("outer FP16-equivalent source receipt does not recompute")
+    return path
+
+
 def _validate_repeat_samples(
     samples: object,
     *,
@@ -301,7 +370,9 @@ def verify_outer_report(report_path: Path) -> dict[str, object]:
             or branch_receipt.get("resolved_commit") != revision.get("revision")
         ):
             raise ValueError("outer official branch receipt is invalid")
-        _verify_receipt(revision["source_fp16"])
+        source_path = _verify_fp16_equivalent_source(revision["source_fp16"])
+        if snapshot_paths.get("model.safetensors") != source_path:
+            raise ValueError("outer size reference differs from the pinned snapshot")
         reference = revision.get("reference")
         if not isinstance(reference, Mapping):
             raise ValueError("outer reference is missing")
