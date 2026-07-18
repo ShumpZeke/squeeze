@@ -727,7 +727,11 @@ def append_outer_observations(
                     "probe_sha256": probe_sha256,
                 },
                 "lineage": {
-                    "arm": str(candidate.get("role") or "unknown"),
+                    "arm": str(
+                        candidate.get("source_arm")
+                        or candidate.get("role")
+                        or "unknown"
+                    ),
                     "parent_fingerprint": parent_fingerprint,
                     "root_fingerprint": parent_lineage.get("root_fingerprint"),
                 },

@@ -10,7 +10,9 @@ from squeeze.meta_optimizer.outer import (
     _verify_shared_tokenizer,
     compare_outer_results,
     load_outer_config,
+    select_collection_schedules,
     select_frozen_schedules,
+    summarize_outer_collection,
 )
 
 
@@ -190,6 +192,62 @@ def test_outer_schedule_selection_is_frozen_from_inner_reports() -> None:
     assert selected[0]["source_schedule_fingerprint"] == learned_best.fingerprint()
     assert selected[1]["source_schedule_fingerprint"] == random_best.fingerprint()
     assert selected[2]["source_schedule_fingerprint"] == llm_best.fingerprint()
+
+
+def test_outer_collection_freezes_every_active_evaluation_with_unique_roles() -> None:
+    first = _schedule(INT4_128)
+    second = _schedule(INT4_256)
+    third = build_schedule(
+        {
+            path: (INT4_128 if index == 0 else INT4_256)
+            for index, path in enumerate(pythia_weight_layout())
+        }
+    )
+    active = {
+        "evaluations": [
+            _evaluation("learned", 0.9, first),
+            _evaluation("learned", 0.8, second),
+            _evaluation("matched-random", 0.7, third),
+        ]
+    }
+
+    selected = select_collection_schedules(active)
+
+    assert len(selected) == 3
+    assert len({item["role"] for item in selected}) == 3
+    assert [item["source_arm"] for item in selected] == [
+        "learned",
+        "learned",
+        "matched-random",
+    ]
+    assert selected[0]["source_schedule_fingerprint"] == first.fingerprint()
+
+
+def test_outer_collection_summary_requires_same_candidates_on_every_revision() -> None:
+    revisions = [
+        {
+            "label": label,
+            "candidates": [
+                {"role": "candidate-00", "summary": {"median_fitness": 0.9}},
+                {"role": "candidate-01", "summary": {"median_fitness": 0.8}},
+            ],
+        }
+        for label in ("step50000", "step100000")
+    ]
+
+    summary = summarize_outer_collection(revisions)
+
+    assert summary == {
+        "accepted": False,
+        "status": "outer-collection-complete",
+        "revisions_tested": 2,
+        "candidates_per_revision": 2,
+        "candidate_revision_observations": 4,
+    }
+
+    revisions[1]["candidates"].pop()
+    with pytest.raises(ValueError, match="same candidates"):
+        summarize_outer_collection(revisions)
 
 
 def test_outer_comparison_requires_strict_win_on_every_revision() -> None:

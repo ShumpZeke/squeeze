@@ -17,7 +17,9 @@ from squeeze.meta_optimizer.outer import (
     OUTER_ROLES,
     compare_outer_results,
     load_outer_config,
+    select_collection_schedules,
     select_frozen_schedules,
+    summarize_outer_collection,
 )
 from squeeze.baselines.manifest import content_sha256
 from squeeze.search.pipeline import PROJECT_ROOT
@@ -139,6 +141,9 @@ def validate_outer_metrics(report: Mapping[str, object]) -> dict[str, object]:
     revisions = report.get("revisions")
     if not isinstance(protocol, Mapping) or not isinstance(revisions, list):
         raise ValueError("outer report is missing protocol or revisions")
+    mode = str(protocol.get("mode") or "promotion")
+    if mode not in {"promotion", "collection"}:
+        raise ValueError("outer protocol mode is invalid")
     repeats = int(protocol.get("repeats_per_role", 0))
     if repeats < 3 or repeats % 2 == 0:
         raise ValueError("outer repeats must be an odd integer of at least 3")
@@ -184,7 +189,8 @@ def validate_outer_metrics(report: Mapping[str, object]) -> dict[str, object]:
             artifact = candidate.get("artifact")
             summary = candidate.get("summary")
             if (
-                role not in OUTER_ROLES
+                (mode == "promotion" and role not in OUTER_ROLES)
+                or not role
                 or role in roles
                 or not isinstance(artifact, Mapping)
                 or not isinstance(summary, Mapping)
@@ -223,10 +229,14 @@ def validate_outer_metrics(report: Mapping[str, object]) -> dict[str, object]:
             for name, expected in expected_summary.items():
                 if not _close(summary[name], expected):
                     raise ValueError(f"outer candidate summary does not recompute: {name}")
-        if roles != set(OUTER_ROLES):
+        if mode == "promotion" and roles != set(OUTER_ROLES):
             raise ValueError("outer revision does not contain all frozen roles")
 
-    computed = compare_outer_results(revisions)
+    computed = (
+        compare_outer_results(revisions)
+        if mode == "promotion"
+        else summarize_outer_collection(revisions)
+    )
     recorded = report.get("comparison")
     if not isinstance(recorded, Mapping) or set(recorded) != set(computed):
         raise ValueError("outer comparison fields differ from verifier contract")
@@ -258,7 +268,16 @@ def verify_outer_report(report_path: Path) -> dict[str, object]:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if report.get("schema_version") != 1:
         raise ValueError("outer report schema_version must be 1")
-    if report.get("milestone") != "M6L-cross-revision-outer-test":
+    report_protocol = report.get("protocol")
+    if not isinstance(report_protocol, Mapping):
+        raise ValueError("outer report protocol is missing")
+    mode = str(report_protocol.get("mode") or "promotion")
+    expected_milestone = (
+        "M6L-cross-revision-outer-test"
+        if mode == "promotion"
+        else "M6L-cross-revision-outer-collection"
+    )
+    if mode not in {"promotion", "collection"} or report.get("milestone") != expected_milestone:
         raise ValueError("outer report milestone is invalid")
     provenance = report.get("provenance")
     if not isinstance(provenance, Mapping):
@@ -287,11 +306,21 @@ def verify_outer_report(report_path: Path) -> dict[str, object]:
         raise ValueError("outer inner verification does not recompute")
     active_report = json.loads(active_path.read_text(encoding="utf-8"))
     source_report = json.loads(source_path.read_text(encoding="utf-8"))
-    frozen = select_frozen_schedules(active_report, source_report)
-    if report.get("frozen_schedules") != list(frozen) and report.get("frozen_schedules") != frozen:
-        raise ValueError("outer frozen schedule selection does not recompute")
-    if report.get("frozen_selection_sha256") != content_sha256(frozen):
-        raise ValueError("outer frozen schedule selection hash does not recompute")
+    frozen = (
+        select_frozen_schedules(active_report, source_report)
+        if mode == "promotion"
+        else select_collection_schedules(active_report)
+    )
+    selection_field = "frozen_schedules" if mode == "promotion" else "collection_schedules"
+    selection_hash_field = (
+        "frozen_selection_sha256"
+        if mode == "promotion"
+        else "collection_selection_sha256"
+    )
+    if report.get(selection_field) != list(frozen) and report.get(selection_field) != frozen:
+        raise ValueError("outer schedule selection does not recompute")
+    if report.get(selection_hash_field) != content_sha256(frozen):
+        raise ValueError("outer schedule selection hash does not recompute")
 
     outer_config = load_outer_config(config_path)
     tier1_config = load_tier1_config(tier1_config_path)
@@ -299,11 +328,13 @@ def verify_outer_report(report_path: Path) -> dict[str, object]:
         outer_config.active_report_path.resolve() != active_path
         or outer_config.tier1_config_path.resolve() != tier1_config_path
         or outer_config.output_path.resolve() != report_path
+        or outer_config.mode != mode
     ):
         raise ValueError("outer config paths differ from report provenance")
     protocol = report.get("protocol")
     if (
         not isinstance(protocol, Mapping)
+        or str(protocol.get("mode") or "promotion") != outer_config.mode
         or int(protocol.get("repeats_per_role", 0)) != outer_config.repeats
         or not _close(protocol.get("size_weight"), tier1_config.size_weight)
         or not _close(protocol.get("speed_weight"), tier1_config.speed_weight)
@@ -444,6 +475,8 @@ def main() -> int:
     args = parser.parse_args()
     result = verify_outer_report(args.report)
     print(json.dumps(result, indent=2, sort_keys=True))
+    if result["status"] == "outer-collection-complete":
+        return 0
     return 0 if result["accepted"] else 2
 
 

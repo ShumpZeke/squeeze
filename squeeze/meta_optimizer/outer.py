@@ -73,6 +73,7 @@ class TokenizerContract:
 @dataclass(frozen=True)
 class OuterConfig:
     schema_version: int
+    mode: str
     tier1_config_path: Path
     active_report_path: Path
     output_path: Path
@@ -102,6 +103,7 @@ def load_outer_config(path: Path) -> OuterConfig:
         raise ValueError("outer config is missing the tokenizer contract")
     config = OuterConfig(
         schema_version=int(payload["schema_version"]),
+        mode=str(payload.get("mode", "promotion")),
         tier1_config_path=resolve(payload["tier1_config_path"]),
         active_report_path=resolve(payload["active_report_path"]),
         output_path=resolve(payload["output_path"]),
@@ -118,6 +120,8 @@ def load_outer_config(path: Path) -> OuterConfig:
     )
     if config.schema_version != 1:
         raise ValueError("outer config schema_version must be 1")
+    if config.mode not in {"promotion", "collection"}:
+        raise ValueError("outer config mode must be promotion or collection")
     if config.repeats < 3 or config.repeats % 2 == 0:
         raise ValueError("outer repeats must be an odd integer of at least 3")
     if len(config.outer_models) < 2:
@@ -187,6 +191,45 @@ def select_frozen_schedules(
     return tuple(result)
 
 
+def select_collection_schedules(
+    active_report: Mapping[str, object],
+) -> tuple[dict[str, object], ...]:
+    """Freeze every real active evaluation for revision-diverse collection."""
+    evaluations = active_report.get("evaluations")
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ValueError("outer collection source report has no evaluations")
+    result: list[dict[str, object]] = []
+    fingerprints: set[str] = set()
+    for index, evaluation in enumerate(evaluations):
+        if not isinstance(evaluation, Mapping):
+            raise ValueError("outer collection evaluation must be an object")
+        schedule_payload = evaluation.get("schedule")
+        metrics = evaluation.get("metrics")
+        if not isinstance(schedule_payload, Mapping) or not isinstance(metrics, Mapping):
+            raise ValueError("outer collection evaluation is incomplete")
+        schedule = Schedule.from_dict(schedule_payload)
+        fingerprint = schedule.fingerprint()
+        if fingerprint != evaluation.get("schedule_fingerprint"):
+            raise ValueError("outer collection schedule fingerprint changed")
+        if fingerprint in fingerprints:
+            raise ValueError("outer collection schedules must be unique")
+        fingerprints.add(fingerprint)
+        inner_fitness = float(metrics.get("fitness", math.nan))
+        if not math.isfinite(inner_fitness):
+            raise ValueError("outer collection fitness is invalid")
+        source_arm = str(evaluation.get("arm") or "unknown")
+        result.append(
+            {
+                "role": f"candidate-{index:03d}-{fingerprint[:12]}",
+                "source_arm": source_arm,
+                "source_schedule_fingerprint": fingerprint,
+                "source_schedule": schedule.canonical_dict(),
+                "inner_fitness": inner_fitness,
+            }
+        )
+    return tuple(result)
+
+
 def compare_outer_results(
     revisions: Sequence[Mapping[str, object]],
 ) -> dict[str, object]:
@@ -234,6 +277,45 @@ def compare_outer_results(
         "revisions_won": revisions_won,
         "minimum_margin": min(float(item["margin"]) for item in per_revision),
         "per_revision": per_revision,
+    }
+
+
+def summarize_outer_collection(
+    revisions: Sequence[Mapping[str, object]],
+) -> dict[str, object]:
+    if len(revisions) < 2:
+        raise ValueError("outer collection requires at least two revisions")
+    expected_roles: set[str] | None = None
+    labels: set[str] = set()
+    for revision in revisions:
+        label = str(revision.get("label") or "")
+        candidates = revision.get("candidates")
+        if not label or label in labels or not isinstance(candidates, list) or not candidates:
+            raise ValueError("outer collection revision is invalid")
+        labels.add(label)
+        roles: set[str] = set()
+        for candidate in candidates:
+            if not isinstance(candidate, Mapping):
+                raise ValueError("outer collection candidate is invalid")
+            role = str(candidate.get("role") or "")
+            summary = candidate.get("summary")
+            if not role or role in roles or not isinstance(summary, Mapping):
+                raise ValueError("outer collection candidate role or summary is invalid")
+            fitness = float(summary.get("median_fitness", math.nan))
+            if not math.isfinite(fitness):
+                raise ValueError("outer collection median fitness must be finite")
+            roles.add(role)
+        if expected_roles is None:
+            expected_roles = roles
+        elif roles != expected_roles:
+            raise ValueError("outer collection must contain the same candidates on every revision")
+    candidate_count = len(expected_roles or ())
+    return {
+        "accepted": False,
+        "status": "outer-collection-complete",
+        "revisions_tested": len(revisions),
+        "candidates_per_revision": candidate_count,
+        "candidate_revision_observations": candidate_count * len(revisions),
     }
 
 
@@ -479,7 +561,9 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
 
     tier1_config = load_tier1_config(tier1_config_path)
     active_verification = verify_report(active_report_path)
-    if active_verification.get("accepted") is not True:
+    if active_verification.get("evidence_valid") is not True:
+        raise ValueError("outer test requires a verified active report")
+    if outer_config.mode == "promotion" and active_verification.get("accepted") is not True:
         raise ValueError("outer test requires an accepted inner active report")
     active_report = json.loads(active_report_path.read_text(encoding="utf-8"))
     provenance = active_report.get("provenance")
@@ -487,7 +571,11 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
         raise ValueError("inner active report provenance is missing")
     source_report_path = _resolve_receipt_path(provenance["source_report"])
     source_report = json.loads(source_report_path.read_text(encoding="utf-8"))
-    frozen = select_frozen_schedules(active_report, source_report)
+    frozen = (
+        select_frozen_schedules(active_report, source_report)
+        if outer_config.mode == "promotion"
+        else select_collection_schedules(active_report)
+    )
 
     protocol = _tier0_protocol(tier1_config)
     data_cache_path = _prepare_tier0_data_cache(protocol)
@@ -565,7 +653,8 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
 
         reference_samples: list[dict[str, float]] = []
         candidates_by_role = {str(item["role"]): item for item in candidates}
-        measurement_roles = ("reference", *OUTER_ROLES)
+        candidate_roles = tuple(str(item["role"]) for item in frozen)
+        measurement_roles = ("reference", *candidate_roles)
         for repeat in range(outer_config.repeats):
             offset = repeat % len(measurement_roles)
             order = measurement_roles[offset:] + measurement_roles[:offset]
@@ -634,10 +723,29 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
             }
         )
 
-    comparison = compare_outer_results(revision_results)
+    comparison = (
+        compare_outer_results(revision_results)
+        if outer_config.mode == "promotion"
+        else summarize_outer_collection(revision_results)
+    )
+    selection_payload = (
+        {
+            "frozen_schedules": frozen,
+            "frozen_selection_sha256": content_sha256(frozen),
+        }
+        if outer_config.mode == "promotion"
+        else {
+            "collection_schedules": frozen,
+            "collection_selection_sha256": content_sha256(frozen),
+        }
+    )
     immutable_payload: dict[str, Any] = {
         "schema_version": 1,
-        "milestone": "M6L-cross-revision-outer-test",
+        "milestone": (
+            "M6L-cross-revision-outer-test"
+            if outer_config.mode == "promotion"
+            else "M6L-cross-revision-outer-collection"
+        ),
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "status": comparison["status"],
         "provenance": {
@@ -651,23 +759,35 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
         "model_id": tier1_config.model_id,
         "probe_sha256": assets.probe_sha256,
         "protocol": {
+            "mode": outer_config.mode,
             "repeats_per_role": outer_config.repeats,
-            "measurement_order": "rotating-reference-learned-matched-random-local-llm",
+            "measurement_order": (
+                "rotating-reference-learned-matched-random-local-llm"
+                if outer_config.mode == "promotion"
+                else "rotating-reference-and-all-frozen-candidates"
+            ),
             "primary_statistic": "median-fitness",
-            "acceptance": "strict-learned-win-over-both-baselines-on-every-revision",
+            "acceptance": (
+                "strict-learned-win-over-both-baselines-on-every-revision"
+                if outer_config.mode == "promotion"
+                else "non-promotional-verified-training-data-collection"
+            ),
             "size_weight": tier1_config.size_weight,
             "speed_weight": tier1_config.speed_weight,
             "kl_weight": tier1_config.kl_weight,
         },
-        "frozen_schedules": frozen,
-        "frozen_selection_sha256": content_sha256(frozen),
+        **selection_payload,
         "revisions": revision_results,
         "comparison": comparison,
         "disk_guardrails": {"before": before_disk, "after": _disk_guardrail()},
     }
     immutable_path = write_content_addressed_json(
         output_path.parent,
-        "meta-optimizer-outer-immutable",
+        (
+            "meta-optimizer-outer-immutable"
+            if outer_config.mode == "promotion"
+            else "meta-optimizer-outer-collection-immutable"
+        ),
         immutable_payload,
     )
     report = {**immutable_payload, "immutable_snapshot": _receipt(immutable_path)}
@@ -683,6 +803,8 @@ def main() -> int:
     args = parser.parse_args()
     report = run_outer_test(args.config)
     print(json.dumps({"status": report["status"], "comparison": report["comparison"]}, indent=2))
+    if report["status"] == "outer-collection-complete":
+        return 0
     return 0 if report["comparison"]["accepted"] else 2
 
 

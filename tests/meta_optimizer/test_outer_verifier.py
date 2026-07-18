@@ -4,7 +4,7 @@ import statistics
 
 import pytest
 
-from squeeze.meta_optimizer.outer import compare_outer_results
+from squeeze.meta_optimizer.outer import compare_outer_results, summarize_outer_collection
 from squeeze.verify.meta_optimizer_outer import (
     _verify_fp16_equivalent_source,
     validate_outer_metrics,
@@ -87,6 +87,30 @@ def test_outer_validator_recomputes_every_sample_summary_and_revision() -> None:
     report["revisions"][0]["candidates"][0]["samples"][0]["fitness"] += 0.01
     with pytest.raises(ValueError, match="sample fitness"):
         validate_outer_metrics(report)
+
+
+def test_outer_validator_accepts_arbitrary_unique_roles_in_collection_mode() -> None:
+    revisions = [_revision("step50000"), _revision("step100000")]
+    for revision in revisions:
+        for index, candidate in enumerate(revision["candidates"]):
+            candidate["role"] = f"candidate-{index:02d}"
+    report = {
+        "status": "outer-collection-complete",
+        "protocol": {
+            "mode": "collection",
+            "repeats_per_role": 3,
+            "size_weight": 1.0,
+            "speed_weight": 0.5,
+            "kl_weight": 2.0,
+        },
+        "revisions": revisions,
+    }
+    report["comparison"] = summarize_outer_collection(revisions)
+
+    result = validate_outer_metrics(report)
+
+    assert result["status"] == "outer-collection-complete"
+    assert result["candidate_revision_observations"] == 6
 
 
 def test_outer_verifier_independently_recomputes_fp16_equivalent_bytes(
