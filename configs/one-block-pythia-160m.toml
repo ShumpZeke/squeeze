@@ -1,0 +1,26 @@
+schema_version = 1
+seed = 1729
+threads = 6
+batch_size = 2
+output_path = "reports/one-block.json"
+lockfile_path = "requirements/baselines-lock.txt"
+
+[model]
+id = "EleutherAI/pythia-160m"
+revision = "50f5173d932e8e61f858120bcb800b97af589f46"
+tokenizer_revision = "50f5173d932e8e61f858120bcb800b97af589f46"
+target_runtime = "onnxruntime-cpu"
+
+[probe]
+dataset_id = "Salesforce/wikitext"
+dataset_config = "wikitext-2-raw-v1"
+dataset_revision = "b08601e04326c79dfdd32d625aee71d232d685c3"
+split = "train"
+samples = 128
+sequence_length = 64
+
+[stage1]
+size_weight = 1.0
+kl_weight = 2.0
+size_reference = "actual-pinned-fp16-safetensors-bytes"
+quality_metric = "mean-token-kl-vs-fp32-onnx"
