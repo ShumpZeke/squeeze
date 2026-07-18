@@ -67,7 +67,20 @@ def _load_guard(value: object, label: str) -> dict[str, Any]:
         raise ValueError(f"GGUF Tier 1 {label} clean-load window is invalid")
     if any(_finite(item, f"{label} CPU sample") > threshold for item in window):
         raise ValueError(f"GGUF Tier 1 {label} clean-load window exceeds its threshold")
+    cooldown = _finite(guard.get("cooldown_seconds"), f"{label} cooldown")
+    if cooldown < 30.0:
+        raise ValueError(f"GGUF Tier 1 {label} cooldown is too short")
     return guard
+
+
+def _decode_protocol(value: dict[str, Any], label: str) -> None:
+    affinity = value.get("cpu_affinity")
+    if not isinstance(affinity, list) or len(affinity) <= 0:
+        raise ValueError(f"GGUF Tier 1 {label} CPU affinity is missing")
+    if any(not isinstance(cpu, int) or isinstance(cpu, bool) or cpu < 0 for cpu in affinity):
+        raise ValueError(f"GGUF Tier 1 {label} CPU affinity is invalid")
+    if value.get("priority_class") != "high":
+        raise ValueError(f"GGUF Tier 1 {label} process priority is not high")
 
 
 def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
@@ -113,6 +126,7 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
         reference_decode.get("decode_tok_per_s"), "FP16 decode throughput", positive=True
     )
     _load_guard(reference_decode.get("load_guard"), "FP16 decode")
+    _decode_protocol(reference_decode, "FP16 decode")
 
     uniform4 = _mapping(report.get("same_runtime_uniform4"), "same-runtime uniform INT4")
     if uniform4.get("protocol") != "identical-llama.cpp-toolchain-probe-logits-and-runtime":
@@ -146,6 +160,7 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
         decode = _mapping(runtime.get("decode"), f"same-runtime {variant_id} decode")
         _finite(decode.get("decode_tok_per_s"), f"same-runtime {variant_id} throughput", positive=True)
         _load_guard(decode.get("load_guard"), f"same-runtime {variant_id} decode")
+        _decode_protocol(decode, f"same-runtime {variant_id} decode")
     if comparator_ids != {"Q4_0", "Q4_K_M"}:
         raise ValueError("GGUF Tier 1 same-runtime comparator coverage is incomplete")
 
@@ -210,6 +225,7 @@ def validate_tier1_gguf_report(report: dict[str, Any]) -> None:
         decode = _mapping(runtime.get("decode"), "candidate decode")
         tok_per_s = _finite(decode.get("decode_tok_per_s"), "candidate throughput", positive=True)
         _load_guard(decode.get("load_guard"), "candidate decode")
+        _decode_protocol(decode, "candidate decode")
         peak_ram = runtime.get("peak_process_tree_ram_bytes")
         if not isinstance(peak_ram, int) or peak_ram < 0:
             raise ValueError("GGUF Tier 1 candidate peak RAM is invalid")

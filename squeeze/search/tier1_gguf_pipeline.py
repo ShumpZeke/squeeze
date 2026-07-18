@@ -24,6 +24,7 @@ from squeeze.baselines.manifest import (
 )
 from squeeze.baselines.onnx_artifacts import sha256_file
 from squeeze.eval.tier0 import write_json_atomic
+from squeeze.eval.tier0 import select_cpu_affinity
 from squeeze.search.tier1_gguf import (
     GGUFSchedule,
     build_protection_schedules,
@@ -69,6 +70,7 @@ class GGUFConfig:
     decode_prompt_tokens: int
     decode_new_tokens: int
     decode_repetitions: int
+    benchmark_cooldown_seconds: float
     max_background_cpu_percent: float
     clean_cpu_samples: int
     clean_cpu_interval_seconds: float
@@ -140,6 +142,7 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         decode_prompt_tokens=int(measurement["decode_prompt_tokens"]),
         decode_new_tokens=int(measurement["decode_new_tokens"]),
         decode_repetitions=int(measurement["decode_repetitions"]),
+        benchmark_cooldown_seconds=float(measurement["benchmark_cooldown_seconds"]),
         max_background_cpu_percent=float(measurement["max_background_cpu_percent"]),
         clean_cpu_samples=int(measurement["clean_cpu_samples"]),
         clean_cpu_interval_seconds=float(measurement["clean_cpu_interval_seconds"]),
@@ -164,6 +167,8 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         raise ValueError("GGUF clean-load sample count must be positive")
     if config.clean_cpu_interval_seconds <= 0:
         raise ValueError("GGUF clean-load sample interval must be positive")
+    if config.benchmark_cooldown_seconds < 30.0:
+        raise ValueError("GGUF benchmark cooldown must be at least 30 seconds")
     if config.clean_cpu_wait_timeout_seconds < (
         config.clean_cpu_samples * config.clean_cpu_interval_seconds
     ):
@@ -235,8 +240,22 @@ def _process_tree_rss(pid: int) -> int:
     return total
 
 
-def run_monitored(command: Sequence[str]) -> dict[str, Any]:
+def run_monitored(
+    command: Sequence[str],
+    *,
+    cpu_threads: int | None = None,
+) -> dict[str, Any]:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    environment = os.environ.copy()
+    if cpu_threads is not None:
+        environment.update(
+            {
+                "OMP_NUM_THREADS": str(cpu_threads),
+                "MKL_NUM_THREADS": str(cpu_threads),
+                "OMP_PROC_BIND": "TRUE",
+                "KMP_AFFINITY": "granularity=fine,compact,1,0",
+            }
+        )
     process = subprocess.Popen(
         [str(item) for item in command],
         cwd=PROJECT_ROOT,
@@ -246,7 +265,21 @@ def run_monitored(command: Sequence[str]) -> dict[str, Any]:
         encoding="utf-8",
         errors="replace",
         creationflags=creationflags,
+        env=environment,
     )
+    cpu_affinity: list[int] | None = None
+    priority_class = "default"
+    if cpu_threads is not None:
+        child = psutil.Process(process.pid)
+        physical = int(psutil.cpu_count(logical=False) or cpu_threads)
+        cpu_affinity = select_cpu_affinity(
+            child.cpu_affinity(),
+            physical_core_count=min(physical, cpu_threads),
+        )
+        child.cpu_affinity(cpu_affinity)
+        if os.name == "nt":
+            child.nice(psutil.HIGH_PRIORITY_CLASS)
+            priority_class = "high"
     stop = threading.Event()
     peak_ram = 0
 
@@ -270,6 +303,8 @@ def run_monitored(command: Sequence[str]) -> dict[str, Any]:
         "stderr": stderr,
         "elapsed_seconds": elapsed,
         "peak_process_tree_ram_bytes": peak_ram,
+        "cpu_affinity": cpu_affinity,
+        "priority_class": priority_class,
     }
     if process.returncode != 0:
         tail = (stdout + "\n" + stderr)[-4000:]
@@ -351,12 +386,14 @@ def wait_for_clean_cpu(
 
 
 def _bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
+    time.sleep(config.benchmark_cooldown_seconds)
     load_guard = wait_for_clean_cpu(
         max_percent=config.max_background_cpu_percent,
         samples_required=config.clean_cpu_samples,
         interval_seconds=config.clean_cpu_interval_seconds,
         timeout_seconds=config.clean_cpu_wait_timeout_seconds,
     )
+    load_guard["cooldown_seconds"] = config.benchmark_cooldown_seconds
     result = run_monitored(
         [
             str(config.bench_path),
@@ -372,12 +409,15 @@ def _bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
             str(config.decode_repetitions),
             "-o",
             "json",
-        ]
+        ],
+        cpu_threads=config.threads,
     )
     metrics = parse_bench_output(result["stdout"])
     return {
         **metrics,
         "load_guard": load_guard,
+        "cpu_affinity": result["cpu_affinity"],
+        "priority_class": result["priority_class"],
         "peak_process_tree_ram_bytes": result["peak_process_tree_ram_bytes"],
         "elapsed_seconds": result["elapsed_seconds"],
         "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),

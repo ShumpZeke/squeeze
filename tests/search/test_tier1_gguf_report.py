@@ -25,6 +25,7 @@ def _load_guard() -> dict:
         "observed_samples_percent": [4.0, 3.0, 2.0],
         "accepted_window_percent": [4.0, 3.0, 2.0],
         "waited_seconds": 3.0,
+        "cooldown_seconds": 30.0,
     }
 
 
@@ -56,6 +57,8 @@ def _report() -> dict:
             "stdout_sha256": SHA,
             "stderr_sha256": SHA,
             "load_guard": _load_guard(),
+            "cpu_affinity": [0, 2, 4, 6, 8, 10],
+            "priority_class": "high",
         },
         "peak_process_tree_ram_bytes": 800_000_000,
     }
@@ -130,6 +133,8 @@ def _report() -> dict:
                 "decode_tokens": 128,
                 "peak_process_tree_ram_bytes": 900_000_000,
                 "load_guard": _load_guard(),
+                "cpu_affinity": [0, 2, 4, 6, 8, 10],
+                "priority_class": "high",
             },
         },
         "same_runtime_uniform4": {
@@ -152,6 +157,8 @@ def _report() -> dict:
                         "decode": {
                             "decode_tok_per_s": 300.0,
                             "load_guard": _load_guard(),
+                            "cpu_affinity": [0, 2, 4, 6, 8, 10],
+                            "priority_class": "high",
                         },
                     },
                 }
@@ -244,6 +251,18 @@ def test_gguf_report_preserves_valid_gate_failure_without_a_champion() -> None:
                 {"eligible_candidate_fingerprints": []}
             ),
             "eligible candidate set",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"][
+                "load_guard"
+            ].update({"cooldown_seconds": 0.0}),
+            "cooldown is too short",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"].update(
+                {"priority_class": "default"}
+            ),
+            "process priority",
         ),
     ],
 )
