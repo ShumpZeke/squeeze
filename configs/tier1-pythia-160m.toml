@@ -1,0 +1,63 @@
+schema_version = 1
+seed = 1729
+threads = 6
+batch_size = 2
+output_path = "reports/tier1.json"
+checkpoint_path = "checkpoints/tier1-pythia-160m.json"
+lockfile_path = "requirements/baselines-lock.txt"
+
+[model]
+id = "EleutherAI/pythia-160m"
+revision = "50f5173d932e8e61f858120bcb800b97af589f46"
+tokenizer_revision = "50f5173d932e8e61f858120bcb800b97af589f46"
+target_runtime = "onnxruntime-cpu"
+
+[fitness_probe]
+dataset_id = "Salesforce/wikitext"
+dataset_config = "wikitext-2-raw-v1"
+dataset_revision = "b08601e04326c79dfdd32d625aee71d232d685c3"
+split = "train"
+samples = 128
+sequence_length = 64
+
+[heldout_probe]
+split = "validation"
+seed = 1730
+samples = 32
+sequence_length = 64
+interval_generations = 10
+max_relative_divergence = 0.10
+
+[search]
+generations = 10
+islands = 2
+elites_per_island = 3
+compression_bucket_width = 0.10
+speed_bucket_width = 5.0
+
+[stage1]
+size_weight = 1.0
+speed_weight = 0.5
+kl_weight = 2.0
+decode_prompt_tokens = 16
+decode_new_tokens = 16
+decode_warmups = 1
+
+[stage2]
+frontier_candidates = 3
+
+[local_llm]
+endpoint = "http://127.0.0.1:1234"
+model = "qwen2.5-0.5b-instruct"
+timeout_seconds = 60.0
+
+[watchdog]
+stale_after_seconds = 1800
+maximum_restarts = 3
+
+[smoke]
+generations = 2
+fitness_probe_samples = 4
+heldout_probe_samples = 4
+decode_new_tokens = 4
+stage2_frontier_candidates = 1

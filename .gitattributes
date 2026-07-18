@@ -1,5 +1,6 @@
 PROMPT.md binary
 reports/baselines*.json -text
 reports/one-block*.json -text
+reports/tier1*.json -text
 *.ps1 text eol=crlf
 *.py text eol=lf

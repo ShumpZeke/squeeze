@@ -88,4 +88,36 @@ The exhaustive seeded experiment fixes the output head at INT8, protects exactly
 
 The independently accepted report is `reports/one-block.json`, SHA-256 `55E8EAEF7788AF6A7419CF1668DA5CC03E52A408EB1DF6CDC554C117A21C683B`, with immutable snapshot SHA-256 `FF4DB4ACA5A44EB4BE2F810344B5888BB30A150F3584CBBD46914D035109CEE6` and implementation commit `1d07071934dfce9b05c61b944e456c4d23e6df4a`. It evaluates all 12 unique schedules and identifies `gpt_neox.layers.8` as both maximum fitness and minimum measured KL when protected: 242,926,921 bytes, KL `0.2544883475638926`, and fitness `0.11738650640121162`. Independent validation reran the exact command, rehashed all candidate files, reproduced the same champion/metrics, and loaded the champion solely with `CPUExecutionProvider`, including empty-past cached decoding.
 
-Tier 1 whole-model search, Stage-2 frontier evaluation, export, checkpoint/resume, watchdog, and mutation-arm comparisons remain pending until their M6+ gates pass.
+## Tier 1 whole-model search
+
+M6 uses a typed 49-weight-target Pythia schedule with `int4-block128`, `int4-block256`, and dynamic INT8 assignments. Two islands retain their best genomes while a MAP-Elites archive preserves compression/speed cells. Each island measures one seeded random mutation and one LM Studio mutation per generation. The local proposer is the official Qwen2.5-0.5B-Instruct GGUF loaded in LM Studio under API identifier `qwen2.5-0.5b-instruct`; schema-valid no-ops are rejected up to three times, then deterministically repaired while preserving the LLM-selected target. API calls, accepted changes, no-op responses, and repairs are checkpointed and reported separately.
+
+Stage 1 evaluates every real content-addressed ONNX graph through CUDA-preferred ONNX Runtime. Importing PyTorch before session creation makes its CUDA/cuDNN DLLs available to ONNX Runtime 1.20.1 on Windows; session creation fails if `CUDAExecutionProvider` is not active. A provider profile of the measured non-uniform graph assigned all 48 `MatMulNBits` operators to CUDA and its one dynamic INT8 operator to the audited CPU fallback. The immutable verifier reruns this placement audit. Stage-1 fitness uses Prompt v2's active terms: `log2(FP16 bytes / candidate bytes) + 0.5*log2(candidate tok/s / FP32 tok/s) - 2*KL`. Stage 2 remains CPU-only through the established pinned-thread baseline worker.
+
+Full loop state includes populations, MAP-Elites archive, RNG state, generation, both arm counters, proposer accounting, and an evaluator-identity hash. It is atomically written with flush/fsync and rename. A forced mid-generation regression test proves resume from the last complete checkpoint produces the same champion, arm statistics, and archive as an uninterrupted run. The runnable watchdog monitors checkpoint signature changes, kills a stale process after 30 minutes, logs JSONL diagnostics, restarts from the command's resume flag, and parks after at most three restarts.
+
+LM Studio `0.4.19+2` was installed through Windows Package Manager on 2026-07-18. The server binds only `127.0.0.1:1234`; `GET /v1/models` returned the exact pinned identifier, and a real structured proposal produced an actual schedule mutation. These setup facts are not Tier 1 acceptance evidence. M6 remains open until both smoke invocations, the full generation-10 held-out run, immutable verification, and fresh independent red-team validation pass.
+
+Run the exact smoke fresh and then resume it:
+
+```powershell
+& .\.venv\Scripts\python.exe -m squeeze.run --config configs\tier1-pythia-160m.toml --smoke
+& .\.venv\Scripts\python.exe -m squeeze.run --config configs\tier1-pythia-160m.toml --smoke --resume
+& .\.venv\Scripts\python.exe -m squeeze.verify.tier1 reports\tier1-smoke.json
+```
+
+Run and verify the full Tier 1 gate:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest tests\search tests\checkpoint -x
+& .\.venv\Scripts\python.exe -m squeeze.run --config configs\tier1-pythia-160m.toml --resume
+& .\.venv\Scripts\python.exe -m squeeze.verify.tier1 reports\tier1.json
+```
+
+The overnight wrapper is:
+
+```powershell
+& .\.venv\Scripts\python.exe -m squeeze.watchdog --checkpoint checkpoints\tier1-pythia-160m.json --event-log reports\tier1-watchdog.jsonl --hours 8 -- .\.venv\Scripts\python.exe -m squeeze.run --config configs\tier1-pythia-160m.toml --resume
+```
+
+Tier 1 search evidence, export, and all Tier 2/Tier 3 claims remain pending until their gates pass.

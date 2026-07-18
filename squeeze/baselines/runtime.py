@@ -121,3 +121,35 @@ def create_cpu_session(model_path: str, *, threads: int) -> Any:
         sess_options=options,
         providers=["CPUExecutionProvider"],
     )
+
+
+def create_cuda_session(
+    model_path: str,
+    *,
+    threads: int,
+    enable_profiling: bool = False,
+    profile_file_prefix: str | None = None,
+) -> Any:
+    # Importing torch first loads the CUDA/cuDNN DLLs bundled with its wheel.
+    # ONNX Runtime 1.20 otherwise advertises CUDA but silently falls back when
+    # Windows cannot resolve those shared libraries.
+    import torch  # noqa: F401
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    options.enable_profiling = enable_profiling
+    if profile_file_prefix is not None:
+        options.profile_file_prefix = profile_file_prefix
+    session = ort.InferenceSession(
+        model_path,
+        sess_options=options,
+        providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+    if session.get_providers()[:1] != ["CUDAExecutionProvider"]:
+        raise RuntimeError(
+            "Stage 1 requires an active CUDAExecutionProvider; ONNX Runtime fell back to CPU"
+        )
+    return session
