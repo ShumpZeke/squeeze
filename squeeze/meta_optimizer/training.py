@@ -45,6 +45,7 @@ class TrainingConfig:
     weight_decay: float = 0.01
     warmup_steps: int = 15
     mask_probability: float = 0.15
+    synthetic_probability: float = 0.0
     checkpoint_interval: int = 25
     device: str = "cuda"
     dtype: str = "bfloat16"
@@ -132,6 +133,7 @@ def load_experiment_config(
             "weight_decay",
             "warmup_steps",
             "mask_probability",
+            "synthetic_probability",
             "checkpoint_interval",
             "device",
             "dtype",
@@ -155,6 +157,8 @@ def load_experiment_config(
         raise ValueError("total_steps and batch_size must be positive")
     if not 0.0 < config.training.mask_probability <= 1.0:
         raise ValueError("mask_probability must be in (0, 1]")
+    if not 0.0 <= config.training.synthetic_probability <= 1.0:
+        raise ValueError("synthetic_probability must be in [0, 1]")
     if config.training.checkpoint_interval < 1:
         raise ValueError("checkpoint_interval must be positive")
     if any(
@@ -298,6 +302,7 @@ def _sample_batch(
     *,
     batch_size: int,
     mask_probability: float,
+    synthetic_probability: float,
     generator: torch.Generator,
     device: torch.device,
 ) -> MultiTaskBatch:
@@ -307,6 +312,24 @@ def _sample_batch(
     )
     indices = train_indices[sampled]
     original = data.actions[indices].clone()
+    metric_targets = data.metric_targets[indices].clone()
+    metric_mask = data.metric_mask[indices].clone()
+    fitness = data.fitness[indices].clone()
+    fitness_mask = data.fitness_mask[indices].clone()
+    synthetic_rows = torch.rand((batch_size,), generator=generator) < synthetic_probability
+    for row in synthetic_rows.nonzero(as_tuple=False).flatten().tolist():
+        positions = original[row].ne(0).nonzero(as_tuple=False).flatten()
+        original[row, positions] = torch.randint(
+            2,
+            len(data.vocab),
+            (len(positions),),
+            generator=generator,
+            dtype=torch.long,
+        )
+        metric_targets[row].zero_()
+        metric_mask[row].zero_()
+        fitness[row] = 0.0
+        fitness_mask[row] = False
     action_ids = original.clone()
     real_tokens = original.ne(0)
     selected = torch.rand(original.shape, generator=generator) < mask_probability
@@ -322,10 +345,10 @@ def _sample_batch(
     return MultiTaskBatch(
         action_ids=action_ids.to(device),
         masked_action_targets=targets.to(device),
-        metric_targets=data.metric_targets[indices].to(device),
-        metric_mask=data.metric_mask[indices].to(device),
-        fitness=data.fitness[indices].to(device),
-        fitness_mask=data.fitness_mask[indices].to(device),
+        metric_targets=metric_targets.to(device),
+        metric_mask=metric_mask.to(device),
+        fitness=fitness.to(device),
+        fitness_mask=fitness_mask.to(device),
     )
 
 
@@ -582,6 +605,7 @@ def train_experiment(
             data,
             batch_size=config.training.batch_size,
             mask_probability=config.training.mask_probability,
+            synthetic_probability=config.training.synthetic_probability,
             generator=generator,
             device=device,
         )

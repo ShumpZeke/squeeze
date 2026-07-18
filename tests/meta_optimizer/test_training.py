@@ -9,6 +9,8 @@ from squeeze.meta_optimizer.training import (
     ModelConfig,
     ObjectiveConfig,
     TrainingConfig,
+    _load_data,
+    _sample_batch,
     load_experiment_config,
     train_experiment,
 )
@@ -89,6 +91,7 @@ def _config() -> ExperimentConfig:
             weight_decay=0.0,
             warmup_steps=1,
             mask_probability=0.25,
+            synthetic_probability=0.0,
             checkpoint_interval=1,
             device="cpu",
             dtype="float32",
@@ -184,6 +187,7 @@ learning_rate = 0.001
 weight_decay = 0.0
 warmup_steps = 1
 mask_probability = 0.2
+synthetic_probability = 0.0
 checkpoint_interval = 2
 device = "cpu"
 dtype = "float32"
@@ -209,3 +213,26 @@ ranking_margin = 0.0
     )
     with pytest.raises(ValueError, match="unknown objective keys"):
         load_experiment_config(config_path)
+
+
+def test_zero_data_rows_supply_masked_targets_but_never_fake_metrics(
+    tmp_path: Path,
+) -> None:
+    import torch
+
+    dataset, manifest = _write_dataset(tmp_path)
+    data, _ = _load_data(dataset, manifest)
+    generator = torch.Generator().manual_seed(7)
+
+    batch = _sample_batch(
+        data,
+        batch_size=8,
+        mask_probability=0.25,
+        synthetic_probability=1.0,
+        generator=generator,
+        device=torch.device("cpu"),
+    )
+
+    assert batch.masked_action_targets.ne(-100).any()
+    assert not batch.metric_mask.any()
+    assert not batch.fitness_mask.any()
