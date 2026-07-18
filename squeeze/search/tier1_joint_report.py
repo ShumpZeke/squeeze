@@ -119,11 +119,18 @@ def _perplexity(value: object, label: str) -> dict[str, Any]:
     return metrics
 
 
-def _decode(value: object, label: str) -> dict[str, Any]:
+def _decode(
+    value: object,
+    label: str,
+    *,
+    require_joint_steady_state: bool = False,
+) -> dict[str, Any]:
     decode = _mapping(value, f"{label} decode")
     _finite(decode.get("decode_tok_per_s"), f"{label} speed", positive=True)
     _load_guard(decode.get("load_guard"), f"joint {label}")
     _decode_protocol(decode, f"joint {label}")
+    if require_joint_steady_state and decode.get("decode_repetitions") != 100:
+        raise ValueError(f"Tier 1 joint {label} is not a 100-repetition steady-state run")
     return decode
 
 
@@ -246,6 +253,7 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
     dynamic_ppl = _perplexity(dynamic.get("perplexity"), "dynamic baseline")
     dynamic_runtime = _runtime(dynamic.get("runtime"), "dynamic baseline")
     dynamic_decode = dynamic_runtime["decode"]
+    _decode(dynamic_decode, "dynamic baseline", require_joint_steady_state=True)
 
     expected_components = {
         "config": provenance["config_snapshot"],
@@ -354,7 +362,11 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         runtime = _mapping(candidate.get("runtime"), "candidate runtime")
         if runtime.get("engine") != "llama.cpp":
             raise ValueError("Tier 1 joint candidate runtime engine is invalid")
-        decode = _decode(runtime.get("decode"), "candidate")
+        decode = _decode(
+            runtime.get("decode"),
+            "candidate",
+            require_joint_steady_state=True,
+        )
         speed = decode["decode_tok_per_s"]
         peak_ram = runtime.get("peak_process_tree_ram_bytes")
         if not isinstance(peak_ram, int) or isinstance(peak_ram, bool) or peak_ram <= 0:

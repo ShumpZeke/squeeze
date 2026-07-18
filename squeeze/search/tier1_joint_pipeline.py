@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
 import gc
 import hashlib
@@ -31,6 +32,9 @@ from squeeze.search.tier1_gguf_pipeline import (
 )
 from squeeze.search.tier1_joint import build_joint_schedules, GGUFJointSchedule
 from squeeze.search.tier1_joint_report import validate_tier1_joint_report
+
+
+JOINT_DECODE_REPETITIONS = 100
 
 
 def _temporary_gguf(destination: Path, label: str) -> Path:
@@ -328,6 +332,14 @@ def _runtime(
     }
 
 
+def _joint_bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
+    measured = _bench(
+        replace(config, decode_repetitions=JOINT_DECODE_REPETITIONS),
+        model_path,
+    )
+    return {**measured, "decode_repetitions": JOINT_DECODE_REPETITIONS}
+
+
 def _dominates(candidate: dict[str, Any], comparator: dict[str, Any]) -> bool:
     candidate_bytes = candidate["artifact"]["bytes"]
     candidate_kl = candidate["perplexity"]["kl_divergence"]
@@ -447,6 +459,7 @@ def run_tier1_joint(
             name: receipts[name]
             for name in ("quantizer", "perplexity", "bench", "imatrix")
         },
+        "joint_decode_repetitions": JOINT_DECODE_REPETITIONS,
     }
 
     dynamic_path = config.joint_root / "dynamic" / "q4_k_m-imatrix.gguf"
@@ -473,7 +486,7 @@ def run_tier1_joint(
         )
         dynamic_artifact = _receipt(dynamic_path)
         dynamic_perplexity = _perplexity(config, dynamic_path)
-        dynamic_decode = _bench(config, dynamic_path)
+        dynamic_decode = _joint_bench(config, dynamic_path)
         dynamic_runtime = _runtime(
             config,
             perplexity=dynamic_perplexity,
@@ -558,7 +571,7 @@ def run_tier1_joint(
                 )
                 artifact = _receipt(model_path)
                 perplexity = _perplexity(config, model_path)
-                decode = _bench(config, model_path)
+                decode = _joint_bench(config, model_path)
                 runtime = _runtime(
                     config,
                     perplexity=perplexity,

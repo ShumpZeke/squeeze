@@ -43,6 +43,7 @@ def _decode(speed: float) -> dict:
         "load_guard": _load_guard(),
         "cpu_affinity": [0, 2, 4, 6, 8, 10],
         "priority_class": "high",
+        "decode_repetitions": 100,
     }
 
 
@@ -331,6 +332,12 @@ def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
                 {"priority_class": "default"}
             ),
             "process priority",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"].update(
+                {"decode_repetitions": 11}
+            ),
+            "100-repetition steady-state",
         ),
         (
             lambda report: report["candidates"][0]["perplexity"].update(

@@ -13,13 +13,13 @@ from squeeze.baselines.onnx_artifacts import sha256_file
 from squeeze.search.gguf_prune import write_pruned_fp16_gguf
 from squeeze.search.tier1_gguf_pipeline import (
     PROJECT_ROOT,
-    _bench,
     _perplexity,
     load_gguf_config,
 )
 from squeeze.search.tier1_joint import GGUFJointSchedule
 from squeeze.search.tier1_joint_pipeline import (
     _generate_imatrix,
+    _joint_bench,
     _quantize_imatrix,
     _quantize_joint,
 )
@@ -205,7 +205,7 @@ def verify_tier1_joint(
             if sha256_file(dynamic_path) != recorded_dynamic["artifact"]["sha256"]:
                 raise ValueError("Tier 1 joint verifier rebuilt dynamic hash changed")
             dynamic_perplexity = _perplexity(config, dynamic_path)
-            dynamic_decode = _bench(config, dynamic_path)
+            dynamic_decode = _joint_bench(config, dynamic_path)
             _replay_metrics(
                 recorded_perplexity=recorded_dynamic["perplexity"],
                 recorded_decode=recorded_dynamic["runtime"]["decode"],
@@ -250,7 +250,7 @@ def verify_tier1_joint(
             if sha256_file(candidate_path) != selected["artifact"]["sha256"]:
                 raise ValueError("Tier 1 joint verifier rebuilt candidate hash changed")
             candidate_perplexity = _perplexity(config, candidate_path)
-            candidate_decode = _bench(config, candidate_path)
+            candidate_decode = _joint_bench(config, candidate_path)
             _replay_metrics(
                 recorded_perplexity=selected["perplexity"],
                 recorded_decode=selected["runtime"]["decode"],
