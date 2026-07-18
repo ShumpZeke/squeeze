@@ -149,7 +149,17 @@ def compute_multitask_loss(
     if comparable.any():
         sign = difference[comparable].sign()
         value_difference = output.value[row[comparable]] - output.value[column[comparable]]
-        ranking = F.softplus(-sign * value_difference).mean()
+        fitness_prediction = output.metrics[:, -1]
+        fitness_difference = (
+            fitness_prediction[row[comparable]] - fitness_prediction[column[comparable]]
+        )
+        ranking = (
+            0.5
+            * (
+                F.softplus(-sign * value_difference)
+                + F.softplus(-sign * fitness_difference)
+            )
+        ).mean()
     else:
         ranking = _zero_like(output)
 

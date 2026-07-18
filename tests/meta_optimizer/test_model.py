@@ -73,3 +73,41 @@ def test_multitask_loss_masks_missing_metrics_and_combines_pairwise_ranking() ->
     )
     losses["total"].backward()
     assert any(parameter.grad is not None for parameter in model.parameters())
+
+
+def test_ranking_loss_updates_the_deployed_fitness_metric_head() -> None:
+    torch.manual_seed(5)
+    model = MetaOptimizerModel(
+        vocab_size=6,
+        max_nodes=4,
+        metric_count=4,
+        d_model=32,
+        nhead=4,
+        encoder_layers=1,
+        dim_feedforward=64,
+        dropout=0.0,
+    )
+    action_ids = torch.tensor([[2, 3, 4, 5], [5, 4, 3, 2]])
+    output = model(action_ids)
+    batch = MultiTaskBatch(
+        action_ids=action_ids,
+        masked_action_targets=torch.full((2, 4), -100),
+        metric_targets=torch.zeros((2, 4)),
+        metric_mask=torch.zeros((2, 4), dtype=torch.bool),
+        fitness=torch.tensor([0.0, 1.0]),
+        fitness_mask=torch.tensor([True, True]),
+    )
+
+    losses = compute_multitask_loss(
+        output,
+        batch,
+        metric_weight=0.0,
+        masked_weight=0.0,
+        ranking_weight=1.0,
+        ranking_margin=0.0,
+    )
+    losses["total"].backward()
+
+    metric_gradient = model.metric_head[-1].weight.grad
+    assert metric_gradient is not None
+    assert metric_gradient[-1].abs().sum() > 0
