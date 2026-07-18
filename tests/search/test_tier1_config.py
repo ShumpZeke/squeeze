@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from squeeze.search.tier1_gguf_pipeline import load_gguf_config
 from squeeze.search.tier1_pipeline import (
     load_tier1_config,
     resolve_resume_mode,
@@ -30,6 +31,14 @@ def test_tier1_provenance_rejects_dirty_runtime_scope() -> None:
     validate_scoped_git_status("")
     with pytest.raises(RuntimeError, match="committed implementation"):
         validate_scoped_git_status(" M squeeze/search/engine.py\n")
+
+
+def test_gguf_config_uses_stable_decode_repetitions() -> None:
+    config = load_gguf_config(PROJECT_ROOT / "configs" / "tier1-gguf-pythia-160m.toml")
+
+    assert config.decode_repetitions == 7
+    assert config.max_perplexity_degradation_percent == 10.0
+    assert config.replay_relative_tolerance == 0.02
 
 
 def test_resume_flag_bootstraps_only_when_checkpoint_is_absent(tmp_path: Path) -> None:

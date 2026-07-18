@@ -32,7 +32,7 @@ context_tokens = 512
 chunks = 16
 decode_prompt_tokens = 128
 decode_new_tokens = 128
-decode_repetitions = 3
+decode_repetitions = 7
 
 [gate]
 max_perplexity_degradation_percent = 10.0
