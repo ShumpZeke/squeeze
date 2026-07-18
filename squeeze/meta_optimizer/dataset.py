@@ -536,3 +536,248 @@ def append_active_observations(
         (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
     )
     return manifest
+
+
+def append_outer_observations(
+    *,
+    base_dataset_path: Path,
+    base_manifest_path: Path,
+    outer_report_path: Path,
+    outer_verification: Mapping[str, object],
+    output_path: Path,
+    manifest_path: Path,
+) -> dict[str, object]:
+    """Append independently verified cross-revision median observations.
+
+    Each outer candidate inherits the split of its frozen source schedule. The
+    checkpoint revision is bound into a new evaluator identity, preventing the
+    same schedule measured on different revisions from becoming a conflicting
+    duplicate while keeping lineage leakage impossible.
+    """
+
+    base_payload = Path(base_dataset_path).read_bytes()
+    base_sha256 = _sha256_bytes(base_payload)
+    base_manifest = json.loads(Path(base_manifest_path).read_text(encoding="utf-8"))
+    if base_manifest.get("dataset_sha256") != base_sha256:
+        raise ValueError("base dataset hash does not match its manifest")
+    rows = [
+        json.loads(line)
+        for line in base_payload.decode("utf-8").splitlines()
+        if line.strip()
+    ]
+    if int(base_manifest.get("records", -1)) != len(rows):
+        raise ValueError("base dataset record count does not match its manifest")
+    by_fingerprint: dict[str, dict[str, object]] = {}
+    for row in rows:
+        fingerprint = str(row.get("action", {}).get("schedule_fingerprint") or "")
+        if not fingerprint or fingerprint in by_fingerprint:
+            raise ValueError("base dataset has a missing or duplicate schedule fingerprint")
+        by_fingerprint[fingerprint] = row
+
+    outer_payload = Path(outer_report_path).read_bytes()
+    outer_sha256 = _sha256_bytes(outer_payload)
+    if outer_verification.get("evidence_valid") is not True:
+        raise ValueError("outer evidence must pass independent verification")
+    if outer_verification.get("report_sha256") != outer_sha256:
+        raise ValueError("outer verification hash differs from the report")
+    immutable_sha256 = str(outer_verification.get("immutable_sha256") or "")
+    if len(immutable_sha256) != 64:
+        raise ValueError("outer verification is missing an immutable evidence hash")
+
+    outer_report = json.loads(outer_payload)
+    revisions = outer_report.get("revisions")
+    if not isinstance(revisions, list) or not revisions:
+        raise ValueError("outer report must contain revisions")
+    model_id = str(outer_report.get("model_id") or "")
+    probe_sha256 = str(outer_report.get("probe_sha256") or "")
+    if not model_id or not probe_sha256:
+        raise ValueError("outer report is missing model or probe identity")
+    protocol = outer_report.get("protocol")
+    if not isinstance(protocol, Mapping):
+        protocol = {}
+
+    added: list[dict[str, object]] = []
+    for revision_index, revision in enumerate(revisions):
+        if not isinstance(revision, Mapping):
+            raise ValueError("outer revision must be an object")
+        model_revision = str(revision.get("revision") or "")
+        candidates = revision.get("candidates")
+        source_fp16 = revision.get("source_fp16")
+        reference = revision.get("reference")
+        if (
+            not model_revision
+            or not isinstance(candidates, list)
+            or not candidates
+            or not isinstance(source_fp16, Mapping)
+            or not isinstance(reference, Mapping)
+        ):
+            raise ValueError("outer revision is missing identity or measurements")
+        reference_artifact = reference.get("artifact")
+        if not isinstance(reference_artifact, Mapping):
+            raise ValueError("outer revision is missing its reference artifact")
+        reference_files = reference_artifact.get("files")
+        if not isinstance(reference_files, list) or not reference_files:
+            raise ValueError("outer revision reference artifact has no files")
+        reference_hashes = sorted(
+            str(item.get("sha256") or "")
+            for item in reference_files
+            if isinstance(item, Mapping)
+        )
+        if len(reference_hashes) != len(reference_files) or any(
+            len(value) != 64 for value in reference_hashes
+        ):
+            raise ValueError("outer reference artifact hashes are invalid")
+        evaluation_identity = _sha256_json(
+            {
+                "kind": "cross-revision-outer-evaluator-v1",
+                "model_id": model_id,
+                "model_revision": model_revision,
+                "probe_sha256": probe_sha256,
+                "source_fp16_bytes": source_fp16.get("bytes"),
+                "reference_artifact_sha256": reference_hashes,
+                "protocol": dict(protocol),
+            }
+        )
+
+        for candidate_index, candidate in enumerate(candidates):
+            if not isinstance(candidate, Mapping):
+                raise ValueError("outer candidate must be an object")
+            fingerprint = str(candidate.get("outer_schedule_fingerprint") or "")
+            parent_fingerprint = str(candidate.get("source_schedule_fingerprint") or "")
+            if not fingerprint or fingerprint in by_fingerprint:
+                raise ValueError(f"outer schedule is missing or duplicated: {fingerprint}")
+            parent = by_fingerprint.get(parent_fingerprint)
+            if parent is None:
+                raise ValueError(
+                    f"outer source schedule is absent from the base dataset: {parent_fingerprint}"
+                )
+            parent_lineage = parent.get("lineage")
+            if not isinstance(parent_lineage, Mapping):
+                raise ValueError("outer source schedule lineage is invalid")
+            schedule = candidate.get("outer_schedule")
+            summary = candidate.get("summary")
+            artifact = candidate.get("artifact")
+            if (
+                not isinstance(schedule, Mapping)
+                or not isinstance(summary, Mapping)
+                or not isinstance(artifact, Mapping)
+            ):
+                raise ValueError("outer candidate is missing schedule, summary, or artifact")
+            if str(schedule.get("model_revision") or "") != model_revision:
+                raise ValueError("outer candidate schedule revision differs from its evaluator")
+            tokens = _action_tokens(candidate)
+            outcomes: dict[str, int | float | bool | None | list[str]] = {
+                "artifact_bytes": _finite_number(
+                    artifact.get("total_bytes"), field="artifact_bytes"
+                ),
+                "kl_divergence": _finite_number(
+                    summary.get("median_kl_divergence"), field="kl_divergence"
+                ),
+                "tok_per_s": _finite_number(
+                    summary.get("median_tok_per_s"), field="tok_per_s"
+                ),
+                "fitness": _finite_number(
+                    summary.get("median_fitness"), field="fitness"
+                ),
+                "perplexity_degradation_percent": None,
+            }
+            if any(outcomes[field] is None for field in OUTCOME_FIELDS[:4]):
+                raise ValueError("outer candidate median outcomes are incomplete")
+            label_mask = {
+                field: field != "perplexity_degradation_percent"
+                for field in OUTCOME_FIELDS
+            }
+            capability = candidate.get("capability_audit")
+            accepted = bool(
+                isinstance(capability, Mapping) and capability.get("accepted") is True
+            )
+            outcomes["hard_rejected"] = not accepted
+            outcomes["rejection_reasons"] = [] if accepted else ["capability-rejected"]
+            observation_identity = {
+                "evaluation_identity": evaluation_identity,
+                "schedule_fingerprint": fingerprint,
+                "action_tokens": tokens,
+                "outcomes": outcomes,
+                "label_mask": label_mask,
+            }
+            row = {
+                "schema_version": SCHEMA_VERSION,
+                "example_id": _sha256_json(observation_identity),
+                "split_group_id": parent["split_group_id"],
+                "split": parent["split"],
+                "source": {
+                    "path": Path(outer_report_path).as_posix(),
+                    "sha256": outer_sha256,
+                    "json_pointer": (
+                        f"/revisions/{revision_index}/candidates/{candidate_index}"
+                    ),
+                    "source_commit": str(
+                        outer_report.get("provenance", {}).get("git_commit") or ""
+                    ),
+                    "verification": "independent-outer-verifier",
+                    "fidelity": "cross-revision-outer-probe",
+                },
+                "target": {
+                    "model_id": model_id,
+                    "model_revision": model_revision,
+                    "target_runtime": str(
+                        schedule.get("target_runtime") or "onnxruntime-cpu"
+                    ),
+                    "evaluation_identity": evaluation_identity,
+                    "probe_sha256": probe_sha256,
+                },
+                "lineage": {
+                    "arm": str(candidate.get("role") or "unknown"),
+                    "parent_fingerprint": parent_fingerprint,
+                    "root_fingerprint": parent_lineage.get("root_fingerprint"),
+                },
+                "action": {
+                    "family": "onnx-node-mixed-precision",
+                    "schedule_fingerprint": fingerprint,
+                    "operations": schedule.get("blocks", []),
+                    "raw_schedule": dict(schedule),
+                },
+                "action_tokens": list(tokens),
+                "outcome": outcomes,
+                "label_mask": label_mask,
+            }
+            added.append(row)
+            by_fingerprint[fingerprint] = row
+
+    combined = sorted([*rows, *added], key=lambda row: str(row["example_id"]))
+    output_payload = (
+        "\n".join(_canonical_json(row) for row in combined) + "\n"
+    ).encode("utf-8")
+    output_path = Path(output_path)
+    manifest_path = Path(manifest_path)
+    _atomic_write(output_path, output_payload)
+    split_counts = {name: 0 for name in ("train", "validation", "test")}
+    for row in combined:
+        split_counts[str(row["split"])] += 1
+    manifest: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "records": len(combined),
+        "added_records": len(added),
+        "split_strategy": "inherit-source-lineage-split-cross-revision",
+        "split_counts": split_counts,
+        "sources": [
+            {
+                "kind": "base-dataset",
+                "path": Path(base_dataset_path).as_posix(),
+                "sha256": base_sha256,
+            },
+            {
+                "kind": "outer-report",
+                "path": Path(outer_report_path).as_posix(),
+                "sha256": outer_sha256,
+                "verification": dict(outer_verification),
+            },
+        ],
+        "dataset_path": output_path.as_posix(),
+        "dataset_sha256": _sha256_bytes(output_payload),
+    }
+    _atomic_write(
+        manifest_path,
+        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return manifest

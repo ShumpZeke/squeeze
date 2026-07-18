@@ -7,6 +7,7 @@ import pytest
 from squeeze.meta_optimizer.dataset import (
     assign_lineage_splits,
     append_active_observations,
+    append_outer_observations,
     extract_onnx_trajectories,
     write_dataset,
 )
@@ -257,3 +258,118 @@ def test_active_observations_inherit_parent_lineage_split(tmp_path: Path) -> Non
     assert child["lineage"]["root_fingerprint"] == parent["lineage"]["root_fingerprint"]
     assert receipt["records"] == 7
     assert receipt["added_records"] == 1
+
+
+def test_verified_outer_observations_add_revision_diversity_without_split_leakage(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "tier1.json"
+    _write_report(
+        source,
+        [
+            _evaluation(f"root-{index}", parent=None, arm="seed", fitness=index / 10)
+            for index in range(6)
+        ],
+    )
+    base = tmp_path / "base.jsonl"
+    base_manifest = tmp_path / "base.manifest.json"
+    write_dataset(
+        source_report=source,
+        output_path=base,
+        manifest_path=base_manifest,
+        split_seed=1729,
+    )
+    base_rows = [json.loads(line) for line in base.read_text(encoding="utf-8").splitlines()]
+    parent = next(row for row in base_rows if row["split"] == "train")
+    parent_fingerprint = parent["action"]["schedule_fingerprint"]
+
+    revisions = []
+    for index, revision in enumerate(("a" * 40, "b" * 40), start=1):
+        schedule = _schedule(f"outer-{index}", ("int4-block128", "int8-dynamic"))
+        schedule["model_revision"] = revision
+        schedule["tokenizer_revision"] = revision
+        revisions.append(
+            {
+                "label": f"step{index}",
+                "revision": revision,
+                "source_fp16": {"bytes": 2000},
+                "reference": {
+                    "artifact": {
+                        "total_bytes": 4000,
+                        "files": [{"sha256": str(index) * 64}],
+                    }
+                },
+                "candidates": [
+                    {
+                        "role": "learned",
+                        "source_schedule_fingerprint": parent_fingerprint,
+                        "outer_schedule_fingerprint": f"outer-{index}",
+                        "outer_schedule": schedule,
+                        "artifact": {"total_bytes": 900 + index},
+                        "node_specs": {
+                            "/inner/layer.0/MatMul": "int4-block128",
+                            "/inner/layer.1/MatMul": "int8-dynamic",
+                        },
+                        "capability_audit": {"accepted": True},
+                        "summary": {
+                            "median_fitness": 0.8 + index / 100,
+                            "median_kl_divergence": 0.1 + index / 100,
+                            "median_tok_per_s": 120.0 + index,
+                        },
+                    }
+                ],
+            }
+        )
+    outer_report = {
+        "schema_version": 1,
+        "model_id": "EleutherAI/pythia-160m",
+        "probe_sha256": "probe-hash",
+        "provenance": {"git_commit": "c" * 40},
+        "revisions": revisions,
+    }
+    outer = tmp_path / "outer.json"
+    outer.write_text(json.dumps(outer_report), encoding="utf-8")
+    outer_sha = hashlib.sha256(outer.read_bytes()).hexdigest()
+    verification = {
+        "evidence_valid": True,
+        "accepted": False,
+        "status": "outer-transfer-not-proven",
+        "report_sha256": outer_sha,
+        "immutable_sha256": "d" * 64,
+    }
+    output = tmp_path / "round6.jsonl"
+    manifest_path = tmp_path / "round6.manifest.json"
+
+    receipt = append_outer_observations(
+        base_dataset_path=base,
+        base_manifest_path=base_manifest,
+        outer_report_path=outer,
+        outer_verification=verification,
+        output_path=output,
+        manifest_path=manifest_path,
+    )
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    added = [row for row in rows if row["source"]["fidelity"] == "cross-revision-outer-probe"]
+    assert len(added) == 2
+    assert {row["target"]["model_revision"] for row in added} == {"a" * 40, "b" * 40}
+    assert len({row["target"]["evaluation_identity"] for row in added}) == 2
+    assert all(row["split"] == parent["split"] for row in added)
+    assert all(row["split_group_id"] == parent["split_group_id"] for row in added)
+    assert added[0]["outcome"]["perplexity_degradation_percent"] is None
+    assert added[0]["label_mask"]["perplexity_degradation_percent"] is False
+    assert receipt["records"] == 8
+    assert receipt["added_records"] == 2
+    assert receipt["sources"][1]["kind"] == "outer-report"
+    assert receipt["sources"][1]["verification"]["report_sha256"] == outer_sha
+
+    verification["report_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="verification hash"):
+        append_outer_observations(
+            base_dataset_path=base,
+            base_manifest_path=base_manifest,
+            outer_report_path=outer,
+            outer_verification=verification,
+            output_path=output,
+            manifest_path=manifest_path,
+        )
