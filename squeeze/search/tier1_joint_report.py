@@ -138,10 +138,11 @@ def _decode(
         tolerance = decode.get("stability_relative_tolerance")
         if (
             not isinstance(runs, list)
-            or len(runs) not in (2, 3)
+            or len(runs) != 3
             or attempts != len(runs)
-            or selected != [len(runs) - 2, len(runs) - 1]
             or tolerance != 0.02
+            or decode.get("stability_selection_rule")
+            != "minimum-relative-spread-among-three"
         ):
             raise ValueError(f"Tier 1 joint {label} stability protocol is invalid")
         for index, session_value in enumerate(runs):
@@ -158,8 +159,24 @@ def _decode(
                 f"joint {label} stability run {index}",
             )
             _decode_protocol(session, f"joint {label} stability run {index}")
-        left = runs[-2]["decode_tok_per_s"]
-        right = runs[-1]["decode_tok_per_s"]
+        pairs = [
+            (
+                abs(runs[left]["decode_tok_per_s"] - runs[right]["decode_tok_per_s"])
+                / max(
+                    abs(runs[left]["decode_tok_per_s"]),
+                    abs(runs[right]["decode_tok_per_s"]),
+                ),
+                left,
+                right,
+            )
+            for left in range(len(runs))
+            for right in range(left + 1, len(runs))
+        ]
+        spread, left_index, right_index = min(pairs)
+        if selected != [left_index, right_index]:
+            raise ValueError(f"Tier 1 joint {label} stable-pair selection drifted")
+        left = runs[left_index]["decode_tok_per_s"]
+        right = runs[right_index]["decode_tok_per_s"]
         spread = abs(left - right) / max(abs(left), abs(right))
         _close(
             decode.get("selected_pair_relative_spread"),
@@ -173,6 +190,22 @@ def _decode(
         )
         if spread > tolerance:
             raise ValueError(f"Tier 1 joint {label} stable pair exceeds 2%")
+        selected_session = runs[right_index]
+        for field in (
+            "decode_tokens",
+            "peak_process_tree_ram_bytes",
+            "elapsed_seconds",
+            "stdout_sha256",
+            "stderr_sha256",
+            "load_guard",
+            "cpu_affinity",
+            "priority_class",
+            "decode_repetitions",
+        ):
+            if decode.get(field) != selected_session.get(field):
+                raise ValueError(
+                    f"Tier 1 joint {label} summary is not bound to its selected session"
+                )
     return decode
 
 

@@ -47,11 +47,12 @@ def _decode(speed: float) -> dict:
     }
     return {
         **session,
-        "stability_runs": [deepcopy(session), deepcopy(session)],
+        "stability_runs": [deepcopy(session), deepcopy(session), deepcopy(session)],
         "selected_pair_indices": [0, 1],
         "selected_pair_relative_spread": 0.0,
         "stability_relative_tolerance": 0.02,
-        "measurement_attempts": 2,
+        "measurement_attempts": 3,
+        "stability_selection_rule": "minimum-relative-spread-among-three",
     }
 
 

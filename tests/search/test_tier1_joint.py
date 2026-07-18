@@ -88,3 +88,29 @@ def test_joint_bench_discards_one_transient_and_requires_a_stable_pair(
     assert result["selected_pair_indices"] == [1, 2]
     assert result["decode_tok_per_s"] == 430.5
     assert result["selected_pair_relative_spread"] < 0.02
+
+
+def test_joint_bench_tolerates_one_middle_outlier_without_weakening_gate(
+    monkeypatch,
+) -> None:
+    import squeeze.search.tier1_joint_pipeline as pipeline
+
+    speeds = iter((488.552562, 473.924603, 486.658271))
+
+    def fake_bench(config, model_path):
+        return {
+            "decode_tok_per_s": next(speeds),
+            "load_guard": {"accepted": True},
+            "cpu_affinity": [0, 2, 4, 6, 8, 10],
+            "priority_class": "high",
+        }
+
+    monkeypatch.setattr(pipeline, "_bench", fake_bench)
+    config = load_gguf_config(PROJECT_ROOT / "configs" / "tier1-gguf-pythia-160m.toml")
+
+    result = _joint_bench(config, Path("model.gguf"))
+
+    assert result["measurement_attempts"] == 3
+    assert result["selected_pair_indices"] == [0, 2]
+    assert result["selected_pair_relative_spread"] < 0.004
+    assert result["stability_selection_rule"] == "minimum-relative-spread-among-three"

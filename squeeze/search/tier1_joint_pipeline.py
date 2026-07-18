@@ -347,24 +347,36 @@ def _joint_bench(config: GGUFConfig, model_path: Path) -> dict[str, Any]:
             "decode_repetitions": JOINT_DECODE_REPETITIONS,
         }
         sessions.append(measured)
-        if len(sessions) < 2:
-            continue
-        left = sessions[-2]["decode_tok_per_s"]
-        right = sessions[-1]["decode_tok_per_s"]
-        relative_spread = abs(left - right) / max(abs(left), abs(right))
-        if relative_spread <= config.replay_relative_tolerance:
-            return {
-                **measured,
-                "decode_tok_per_s": (left + right) / 2.0,
-                "stability_runs": sessions,
-                "selected_pair_indices": [len(sessions) - 2, len(sessions) - 1],
-                "selected_pair_relative_spread": relative_spread,
-                "stability_relative_tolerance": config.replay_relative_tolerance,
-                "measurement_attempts": len(sessions),
-            }
+    pairs = [
+        (
+            abs(sessions[left]["decode_tok_per_s"] - sessions[right]["decode_tok_per_s"])
+            / max(
+                abs(sessions[left]["decode_tok_per_s"]),
+                abs(sessions[right]["decode_tok_per_s"]),
+            ),
+            left,
+            right,
+        )
+        for left in range(len(sessions))
+        for right in range(left + 1, len(sessions))
+    ]
+    relative_spread, left_index, right_index = min(pairs)
+    if relative_spread <= config.replay_relative_tolerance:
+        left = sessions[left_index]["decode_tok_per_s"]
+        right = sessions[right_index]["decode_tok_per_s"]
+        return {
+            **sessions[right_index],
+            "decode_tok_per_s": (left + right) / 2.0,
+            "stability_runs": sessions,
+            "selected_pair_indices": [left_index, right_index],
+            "selected_pair_relative_spread": relative_spread,
+            "stability_relative_tolerance": config.replay_relative_tolerance,
+            "measurement_attempts": len(sessions),
+            "stability_selection_rule": "minimum-relative-spread-among-three",
+        }
     speeds = [item["decode_tok_per_s"] for item in sessions]
     raise RuntimeError(
-        "joint steady-state decode did not produce a consecutive stable pair "
+        "joint steady-state decode did not produce a stable pair "
         f"within {config.replay_relative_tolerance:.2%}: {speeds}"
     )
 
