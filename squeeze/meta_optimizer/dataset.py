@@ -385,3 +385,154 @@ def write_dataset(
     )
     _atomic_write(manifest_path, manifest_payload)
     return manifest
+
+
+def append_active_observations(
+    *,
+    base_dataset_path: Path,
+    base_manifest_path: Path,
+    active_report_path: Path,
+    output_path: Path,
+    manifest_path: Path,
+) -> dict[str, object]:
+    """Append real active measurements without moving their lineage split."""
+
+    base_payload = Path(base_dataset_path).read_bytes()
+    base_sha256 = _sha256_bytes(base_payload)
+    base_manifest = json.loads(Path(base_manifest_path).read_text(encoding="utf-8"))
+    if base_manifest.get("dataset_sha256") != base_sha256:
+        raise ValueError("base dataset hash does not match its manifest")
+    rows = [
+        json.loads(line)
+        for line in base_payload.decode("utf-8").splitlines()
+        if line.strip()
+    ]
+    if int(base_manifest.get("records", -1)) != len(rows):
+        raise ValueError("base dataset record count does not match its manifest")
+    by_fingerprint: dict[str, dict[str, object]] = {}
+    for row in rows:
+        fingerprint = str(row.get("action", {}).get("schedule_fingerprint") or "")
+        if not fingerprint or fingerprint in by_fingerprint:
+            raise ValueError("base dataset has a missing or duplicate schedule fingerprint")
+        by_fingerprint[fingerprint] = row
+
+    active_payload = Path(active_report_path).read_bytes()
+    active_sha256 = _sha256_bytes(active_payload)
+    active_report = json.loads(active_payload)
+    evaluations = active_report.get("evaluations")
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ValueError("active report must contain evaluations")
+    evaluation_identity = str(active_report.get("evaluator_identity") or "")
+    if not evaluation_identity:
+        raise ValueError("active report is missing evaluator_identity")
+    added: list[dict[str, object]] = []
+    for index, evaluation in enumerate(evaluations):
+        if not isinstance(evaluation, Mapping):
+            raise ValueError("active evaluation must be an object")
+        fingerprint = str(evaluation.get("schedule_fingerprint") or "")
+        parent_fingerprint = str(evaluation.get("parent_fingerprint") or "")
+        if not fingerprint or fingerprint in by_fingerprint:
+            raise ValueError(f"active schedule is missing or duplicated: {fingerprint}")
+        parent = by_fingerprint.get(parent_fingerprint)
+        if parent is None:
+            raise ValueError(f"active parent is absent from the base dataset: {parent_fingerprint}")
+        parent_target = parent.get("target")
+        if not isinstance(parent_target, Mapping):
+            raise ValueError("active parent target is invalid")
+        if parent_target.get("evaluation_identity") != evaluation_identity:
+            raise ValueError("active evaluator identity differs from the parent")
+        schedule = evaluation.get("schedule")
+        metrics = evaluation.get("metrics")
+        if not isinstance(schedule, Mapping) or not isinstance(metrics, Mapping):
+            raise ValueError("active evaluation is missing schedule or metrics")
+        tokens = _action_tokens(evaluation)
+        outcomes: dict[str, int | float | bool | None | list[str]] = {}
+        label_mask: dict[str, bool] = {}
+        for field in OUTCOME_FIELDS:
+            value = _finite_number(metrics.get(field), field=field)
+            outcomes[field] = value
+            label_mask[field] = value is not None
+        capability = evaluation.get("capability_audit")
+        accepted = bool(isinstance(capability, Mapping) and capability.get("accepted") is True)
+        outcomes["hard_rejected"] = not accepted
+        outcomes["rejection_reasons"] = [] if accepted else ["capability-rejected"]
+        lineage = parent.get("lineage")
+        if not isinstance(lineage, Mapping):
+            raise ValueError("active parent lineage is invalid")
+        observation_identity = {
+            "evaluation_identity": evaluation_identity,
+            "schedule_fingerprint": fingerprint,
+            "action_tokens": tokens,
+            "outcomes": outcomes,
+            "label_mask": label_mask,
+        }
+        row = {
+            "schema_version": SCHEMA_VERSION,
+            "example_id": _sha256_json(observation_identity),
+            "split_group_id": parent["split_group_id"],
+            "split": parent["split"],
+            "source": {
+                "path": Path(active_report_path).as_posix(),
+                "sha256": active_sha256,
+                "json_pointer": f"/evaluations/{index}",
+                "source_commit": str(
+                    active_report.get("provenance", {}).get("git_commit") or ""
+                ),
+                "verification": "static-only",
+                "fidelity": "active-search-probe",
+            },
+            "target": dict(parent_target),
+            "lineage": {
+                "arm": str(evaluation.get("arm") or "unknown"),
+                "parent_fingerprint": parent_fingerprint,
+                "root_fingerprint": lineage.get("root_fingerprint"),
+            },
+            "action": {
+                "family": "onnx-node-mixed-precision",
+                "schedule_fingerprint": fingerprint,
+                "operations": schedule.get("blocks", []),
+                "raw_schedule": dict(schedule),
+            },
+            "action_tokens": list(tokens),
+            "outcome": outcomes,
+            "label_mask": label_mask,
+        }
+        added.append(row)
+        by_fingerprint[fingerprint] = row
+
+    combined = sorted([*rows, *added], key=lambda row: str(row["example_id"]))
+    output_payload = (
+        "\n".join(_canonical_json(row) for row in combined) + "\n"
+    ).encode("utf-8")
+    output_path = Path(output_path)
+    manifest_path = Path(manifest_path)
+    _atomic_write(output_path, output_payload)
+    split_counts = {name: 0 for name in ("train", "validation", "test")}
+    for row in combined:
+        split_counts[str(row["split"])] += 1
+    manifest: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "records": len(combined),
+        "added_records": len(added),
+        "split_strategy": "inherit-parent-lineage-split",
+        "split_counts": split_counts,
+        "sources": [
+            {
+                "kind": "base-dataset",
+                "path": Path(base_dataset_path).as_posix(),
+                "sha256": base_sha256,
+            },
+            {
+                "kind": "active-report",
+                "path": Path(active_report_path).as_posix(),
+                "sha256": active_sha256,
+            },
+        ],
+        "dataset_path": output_path.as_posix(),
+        "dataset_sha256": _sha256_bytes(output_payload),
+    }
+    _atomic_write(
+        manifest_path,
+        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return manifest

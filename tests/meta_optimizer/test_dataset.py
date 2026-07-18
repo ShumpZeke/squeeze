@@ -6,6 +6,7 @@ import pytest
 
 from squeeze.meta_optimizer.dataset import (
     assign_lineage_splits,
+    append_active_observations,
     extract_onnx_trajectories,
     write_dataset,
 )
@@ -200,3 +201,59 @@ def test_write_dataset_emits_content_bound_jsonl_and_manifest(tmp_path: Path) ->
     assert json.loads(manifest_path.read_text(encoding="utf-8")) == manifest
     assert all(row["schema_version"] == 1 for row in rows)
     assert all(row["split"] in {"train", "validation", "test"} for row in rows)
+
+
+def test_active_observations_inherit_parent_lineage_split(tmp_path: Path) -> None:
+    source = tmp_path / "tier1.json"
+    _write_report(
+        source,
+        [
+            _evaluation(f"root-{index}", parent=None, arm="seed", fitness=index / 10)
+            for index in range(6)
+        ],
+    )
+    base = tmp_path / "base.jsonl"
+    base_manifest = tmp_path / "base.manifest.json"
+    write_dataset(
+        source_report=source,
+        output_path=base,
+        manifest_path=base_manifest,
+        split_seed=1729,
+    )
+    base_rows = [json.loads(line) for line in base.read_text(encoding="utf-8").splitlines()]
+    parent = base_rows[0]
+    active_evaluation = _evaluation(
+        "active-child",
+        parent=parent["action"]["schedule_fingerprint"],
+        arm="learned",
+        fitness=0.9,
+    )
+    active = tmp_path / "active.json"
+    active.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "evaluator_identity": "evaluator-identity",
+                "evaluations": [active_evaluation],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "round2.jsonl"
+    manifest = tmp_path / "round2.manifest.json"
+
+    receipt = append_active_observations(
+        base_dataset_path=base,
+        base_manifest_path=base_manifest,
+        active_report_path=active,
+        output_path=output,
+        manifest_path=manifest,
+    )
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    child = next(row for row in rows if row["action"]["schedule_fingerprint"] == "active-child")
+    assert child["split"] == parent["split"]
+    assert child["split_group_id"] == parent["split_group_id"]
+    assert child["lineage"]["root_fingerprint"] == parent["lineage"]["root_fingerprint"]
+    assert receipt["records"] == 7
+    assert receipt["added_records"] == 1
