@@ -261,13 +261,39 @@ def verify_outer_report(report_path: Path) -> dict[str, object]:
             Path(str(receipt.get("path") or "")).name: _verify_receipt(receipt)
             for receipt in revision.get("snapshot", [])
         }
-        tokenizer_sha256 = revision.get("tokenizer_sha256")
-        if not isinstance(tokenizer_sha256, Mapping):
+        tokenizer_contract = revision.get("tokenizer_contract")
+        if not isinstance(tokenizer_contract, Mapping):
             raise ValueError("outer tokenizer receipts are missing")
-        for name in ("special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"):
-            path = snapshot_paths.get(name)
-            if path is None or tokenizer_sha256.get(name) != sha256_file(path):
-                raise ValueError("outer tokenizer hash does not recompute")
+        if (
+            tokenizer_contract.get("semantic_match") is not True
+            or tokenizer_contract.get("ignored_config_fields")
+            != list(outer_config.tokenizer.ignored_config_fields)
+            or tokenizer_contract.get("tokenizer_json_sha256")
+            != outer_config.tokenizer.tokenizer_json_sha256
+            or tokenizer_contract.get("special_tokens_map_sha256")
+            != outer_config.tokenizer.special_tokens_map_sha256
+            or tokenizer_contract.get("tokenizer_config_semantic_sha256")
+            != outer_config.tokenizer.tokenizer_config_semantic_sha256
+        ):
+            raise ValueError("outer tokenizer contract differs from config")
+        tokenizer_path = snapshot_paths.get("tokenizer.json")
+        special_path = snapshot_paths.get("special_tokens_map.json")
+        config_path = snapshot_paths.get("tokenizer_config.json")
+        if (
+            tokenizer_path is None
+            or special_path is None
+            or config_path is None
+            or sha256_file(tokenizer_path) != outer_config.tokenizer.tokenizer_json_sha256
+            or sha256_file(special_path) != outer_config.tokenizer.special_tokens_map_sha256
+            or sha256_file(config_path)
+            != tokenizer_contract.get("tokenizer_config_outer_sha256")
+        ):
+            raise ValueError("outer tokenizer file hashes do not recompute")
+        semantic_payload = json.loads(config_path.read_text(encoding="utf-8"))
+        for field in outer_config.tokenizer.ignored_config_fields:
+            semantic_payload.pop(field, None)
+        if content_sha256(semantic_payload) != outer_config.tokenizer.tokenizer_config_semantic_sha256:
+            raise ValueError("outer tokenizer semantic config hash does not recompute")
         branch_receipt = revision.get("branch_receipt")
         if (
             not isinstance(branch_receipt, Mapping)

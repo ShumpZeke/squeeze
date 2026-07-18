@@ -52,6 +52,7 @@ from squeeze.verify.meta_optimizer import verify_report
 
 
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 OUTER_ROLES = ("learned", "matched-random", "local-llm")
 
 
@@ -63,12 +64,21 @@ class OuterModel:
 
 
 @dataclass(frozen=True)
+class TokenizerContract:
+    tokenizer_json_sha256: str
+    special_tokens_map_sha256: str
+    tokenizer_config_semantic_sha256: str
+    ignored_config_fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class OuterConfig:
     schema_version: int
     tier1_config_path: Path
     active_report_path: Path
     output_path: Path
     repeats: int
+    tokenizer: TokenizerContract
     outer_models: tuple[OuterModel, ...]
 
 
@@ -88,12 +98,23 @@ def load_outer_config(path: Path) -> OuterConfig:
         )
         for item in payload.get("outer_models", ())
     )
+    tokenizer = payload.get("tokenizer")
+    if not isinstance(tokenizer, dict):
+        raise ValueError("outer config is missing the tokenizer contract")
     config = OuterConfig(
         schema_version=int(payload["schema_version"]),
         tier1_config_path=resolve(payload["tier1_config_path"]),
         active_report_path=resolve(payload["active_report_path"]),
         output_path=resolve(payload["output_path"]),
         repeats=int(payload["repeats"]),
+        tokenizer=TokenizerContract(
+            tokenizer_json_sha256=str(tokenizer["tokenizer_json_sha256"]),
+            special_tokens_map_sha256=str(tokenizer["special_tokens_map_sha256"]),
+            tokenizer_config_semantic_sha256=str(
+                tokenizer["tokenizer_config_semantic_sha256"]
+            ),
+            ignored_config_fields=tuple(str(value) for value in tokenizer["ignored_config_fields"]),
+        ),
         outer_models=models,
     )
     if config.schema_version != 1:
@@ -102,6 +123,15 @@ def load_outer_config(path: Path) -> OuterConfig:
         raise ValueError("outer repeats must be an odd integer of at least 3")
     if len(config.outer_models) < 2:
         raise ValueError("outer promotion requires at least two unseen revisions")
+    tokenizer_hashes = (
+        config.tokenizer.tokenizer_json_sha256,
+        config.tokenizer.special_tokens_map_sha256,
+        config.tokenizer.tokenizer_config_semantic_sha256,
+    )
+    if any(not SHA256_PATTERN.fullmatch(value) for value in tokenizer_hashes):
+        raise ValueError("outer tokenizer contract requires immutable SHA-256 values")
+    if config.tokenizer.ignored_config_fields != ("special_tokens_map_file",):
+        raise ValueError("outer tokenizer contract may ignore only special_tokens_map_file")
     if any(not COMMIT_PATTERN.fullmatch(model.revision) for model in config.outer_models):
         raise ValueError("outer revisions must be immutable 40-character commit hashes")
     labels = [model.label for model in config.outer_models]
@@ -279,15 +309,51 @@ def _download_outer_snapshot(*, model_id: str, model: OuterModel) -> tuple[Path,
     return resolved, {"branch": model.branch, "resolved_commit": branch_sha}
 
 
-def _verify_shared_tokenizer(outer_snapshot: Path, source_snapshot: Path) -> dict[str, str]:
-    result = {}
-    for name in ("special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"):
-        outer_sha = sha256_file(outer_snapshot / name)
+def _verify_shared_tokenizer(
+    outer_snapshot: Path,
+    source_snapshot: Path,
+    contract: TokenizerContract,
+) -> dict[str, object]:
+    exact = {
+        "tokenizer.json": contract.tokenizer_json_sha256,
+        "special_tokens_map.json": contract.special_tokens_map_sha256,
+    }
+    for name, expected in exact.items():
         source_sha = sha256_file(source_snapshot / name)
-        if outer_sha != source_sha:
-            raise ValueError(f"outer checkpoint tokenizer differs from the training evaluator: {name}")
-        result[name] = outer_sha
-    return result
+        outer_sha = sha256_file(outer_snapshot / name)
+        if source_sha != expected or outer_sha != expected:
+            raise ValueError(
+                f"outer checkpoint tokenizer differs from the pinned training evaluator: {name}"
+            )
+
+    def semantic_config(path: Path) -> tuple[str, str]:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for field in contract.ignored_config_fields:
+            payload.pop(field, None)
+        return sha256_file(path), content_sha256(payload)
+
+    source_config_sha, source_semantic_sha = semantic_config(
+        source_snapshot / "tokenizer_config.json"
+    )
+    outer_config_sha, outer_semantic_sha = semantic_config(
+        outer_snapshot / "tokenizer_config.json"
+    )
+    if (
+        source_semantic_sha != contract.tokenizer_config_semantic_sha256
+        or outer_semantic_sha != contract.tokenizer_config_semantic_sha256
+    ):
+        raise ValueError(
+            "outer checkpoint tokenizer differs from the pinned semantic tokenizer_config.json"
+        )
+    return {
+        "semantic_match": True,
+        "ignored_config_fields": list(contract.ignored_config_fields),
+        "tokenizer_json_sha256": contract.tokenizer_json_sha256,
+        "special_tokens_map_sha256": contract.special_tokens_map_sha256,
+        "tokenizer_config_semantic_sha256": contract.tokenizer_config_semantic_sha256,
+        "tokenizer_config_source_sha256": source_config_sha,
+        "tokenizer_config_outer_sha256": outer_config_sha,
+    }
 
 
 def _outer_schedule(
@@ -366,7 +432,11 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
             model_id=tier1_config.model_id,
             model=outer_model,
         )
-        tokenizer_receipts = _verify_shared_tokenizer(snapshot_path, assets.snapshot_path)
+        tokenizer_receipts = _verify_shared_tokenizer(
+            snapshot_path,
+            assets.snapshot_path,
+            outer_config.tokenizer,
+        )
         reference_path = (
             PROJECT_ROOT
             / "artifacts"
@@ -484,7 +554,7 @@ def run_outer_test(config_path: Path) -> dict[str, Any]:
                 "revision": outer_model.revision,
                 "branch_receipt": branch_receipt,
                 "snapshot": [_receipt(path) for path in _snapshot_files(snapshot_path)],
-                "tokenizer_sha256": tokenizer_receipts,
+                "tokenizer_contract": tokenizer_receipts,
                 "source_fp16": source_fp16,
                 "reference": {
                     "artifact": reference_receipt,

@@ -1,9 +1,12 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from squeeze.search.tier1 import INT4_128, INT4_256, build_schedule, pythia_weight_layout
 from squeeze.meta_optimizer.outer import (
+    TokenizerContract,
+    _verify_shared_tokenizer,
     compare_outer_results,
     load_outer_config,
     select_frozen_schedules,
@@ -33,6 +36,12 @@ active_report_path = "active.json"
 output_path = "outer.json"
 repeats = 3
 
+[tokenizer]
+tokenizer_json_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+special_tokens_map_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+tokenizer_config_semantic_sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+ignored_config_fields = ["special_tokens_map_file"]
+
 [[outer_models]]
 label = "step50000"
 branch = "step50000"
@@ -51,6 +60,7 @@ revision = "c507d0e63f5a7a833b1b1866116a04cc3e74dc70"
     assert config.repeats == 3
     assert [model.label for model in config.outer_models] == ["step50000", "step100000"]
     assert config.outer_models[0].revision == "3085a4c2797db9241b08d20aafc033f9aede42dd"
+    assert config.tokenizer.ignored_config_fields == ("special_tokens_map_file",)
 
 
 def test_outer_config_rejects_mutable_or_duplicate_revisions(tmp_path: Path) -> None:
@@ -62,6 +72,12 @@ tier1_config_path = "tier1.toml"
 active_report_path = "active.json"
 output_path = "outer.json"
 repeats = 3
+
+[tokenizer]
+tokenizer_json_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+special_tokens_map_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+tokenizer_config_semantic_sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+ignored_config_fields = ["special_tokens_map_file"]
 
 [[outer_models]]
 label = "one"
@@ -78,6 +94,42 @@ revision = "main"
 
     with pytest.raises(ValueError, match="immutable"):
         load_outer_config(path)
+
+
+def test_shared_tokenizer_accepts_only_pinned_metadata_path_drift(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    outer = tmp_path / "outer"
+    source.mkdir()
+    outer.mkdir()
+    tokenizer_bytes = b'{"model":{"vocab":{"hello":0}}}'
+    special_bytes = b'{"eos_token":"<|endoftext|>"}'
+    source_config = {"tokenizer_class": "GPTNeoXTokenizer", "special_tokens_map_file": "/old/path"}
+    outer_config = {"tokenizer_class": "GPTNeoXTokenizer", "special_tokens_map_file": "/new/path"}
+    for root, config in ((source, source_config), (outer, outer_config)):
+        (root / "tokenizer.json").write_bytes(tokenizer_bytes)
+        (root / "special_tokens_map.json").write_bytes(special_bytes)
+        (root / "tokenizer_config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    from squeeze.baselines.manifest import content_sha256
+    from squeeze.baselines.onnx_artifacts import sha256_file
+
+    contract = TokenizerContract(
+        tokenizer_json_sha256=sha256_file(source / "tokenizer.json"),
+        special_tokens_map_sha256=sha256_file(source / "special_tokens_map.json"),
+        tokenizer_config_semantic_sha256=content_sha256(
+            {"tokenizer_class": "GPTNeoXTokenizer"}
+        ),
+        ignored_config_fields=("special_tokens_map_file",),
+    )
+
+    receipt = _verify_shared_tokenizer(outer, source, contract)
+
+    assert receipt["semantic_match"] is True
+    assert receipt["ignored_config_fields"] == ["special_tokens_map_file"]
+
+    (outer / "tokenizer.json").write_bytes(b"different")
+    with pytest.raises(ValueError, match="tokenizer.json"):
+        _verify_shared_tokenizer(outer, source, contract)
 
 
 def test_outer_schedule_selection_is_frozen_from_inner_reports() -> None:
