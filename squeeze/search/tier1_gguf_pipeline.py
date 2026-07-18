@@ -33,7 +33,7 @@ from squeeze.search.tier1_gguf import (
 )
 from squeeze.search.tier1_gguf_report import validate_tier1_gguf_report
 from squeeze.search.tier1_pipeline import validate_scoped_git_status
-from squeeze.search.tier1_report import validate_tier1_report
+from squeeze.search.tier1_structure_report import verify_tier1_structure_report
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -590,8 +590,7 @@ def run_tier1_gguf(*, config_path: Path) -> dict[str, Any]:
     historical_uniform4 = next(
         item for item in baseline_report["results"] if item["variant_id"] == "uniform-int4"
     )
-    structural_report = json.loads(config.structural_report_path.read_text(encoding="utf-8"))
-    validate_tier1_report(structural_report)
+    verify_tier1_structure_report(config.structural_report_path)
     receipts = {
         "source": _receipt(config.source_path),
         "probe": _receipt(config.probe_path),

@@ -14,7 +14,7 @@ candidate_root = "artifacts/search/tier1-gguf/candidates"
 uniform_root = "artifacts/search/tier1-gguf/uniform"
 output = "reports/tier1-gguf.json"
 committed_baseline_report = "reports/baselines.json"
-structural_search_report = "reports/tier1.json"
+structural_search_report = "reports/tier1-structure.json"
 lockfile = "requirements/baselines-lock.txt"
 
 [toolchain]

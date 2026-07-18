@@ -19,7 +19,7 @@ from squeeze.search.tier1_gguf_pipeline import (
     load_gguf_config,
 )
 from squeeze.search.tier1_gguf_report import validate_tier1_gguf_report
-from squeeze.search.tier1_report import validate_tier1_report
+from squeeze.search.tier1_structure_report import verify_tier1_structure_report
 
 
 def _project_path(value: str) -> Path:
@@ -106,8 +106,7 @@ def verify_tier1_gguf(
     if uniform4["metrics"]["kl_divergence"] != historical["kl_divergence"]:
         raise ValueError("GGUF verifier historical uniform INT4 KL changed")
     structural_path = _project_path(report["search"]["structural_evidence"]["path"])
-    structural = json.loads(structural_path.read_text(encoding="utf-8"))
-    validate_tier1_report(structural)
+    verify_tier1_structure_report(structural_path)
 
     immutable_receipt = report.get("immutable_snapshot")
     if immutable_receipt is None:
