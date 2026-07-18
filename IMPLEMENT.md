@@ -4,7 +4,7 @@ This runbook contains only verified or explicitly pending commands. Update it wh
 
 ## Current state
 
-M0-M4 are independently validated under Prompt v2. M3 established the repeatable Transformers reference evaluator; M4 added committed, CPU-kernel-audited ONNX Runtime FP32, uniform INT4, uniform INT8, and hand-mixed baselines with immutable evidence. M5 one-block genome and evaluator glue is active; no Tier 1 whole-model search, Tier 2 export, or Tier 3 target claim is yet accepted.
+M0-M5 are independently validated under Prompt v2. M3 established the repeatable Transformers reference evaluator; M4 added committed, CPU-kernel-audited ONNX Runtime FP32, uniform INT4, uniform INT8, and hand-mixed baselines with immutable evidence. M5 added the typed ordered genome, deterministic repair/mutation operators, fail-closed capability registry, and a real 12-candidate one-block ONNX experiment. M6 Tier 1 whole-model search is active; no Tier 1 champion, Tier 2 export, or Tier 3 target claim is yet accepted.
 
 ## Prerequisites verified on 2026-07-16
 
@@ -70,4 +70,22 @@ Run and verify the permanent baseline set from the repository root:
 
 The command refuses to run unless `requirements`, `squeeze`, and `tests` are clean relative to `HEAD`; this makes the recorded Git commit sufficient to reconstruct the implementation. The accepted report is `reports/baselines.json`, SHA-256 `33FBB81323E0A1382DFD32AE9EA7FE68C134C7E422F456291E982E87A38D7A42`, with immutable snapshot SHA-256 `17DE72E2F1E0E8D73F979AD4DC2F161B6AFECF07BC6279AFFE3CB10B7E746291` and implementation commit `8805a73b537d3e9139e635fd020d70f22b031863`.
 
-Uniform INT4 is smallest and fastest but catastrophically loses fidelity. Uniform INT8 ranks first under the frozen measured-axis policy; the edge-INT8/interior-INT4 hand schedule is smaller and faster than INT8 but less faithful. These are permanent comparisons, not Tier 1 winners. Search, export, and resume commands beyond the M5 interface in `PLAN.md` remain pending until their gates pass.
+Uniform INT4 is smallest and fastest but catastrophically loses fidelity. Uniform INT8 ranks first under the frozen measured-axis policy; the edge-INT8/interior-INT4 hand schedule is smaller and faster than INT8 but less faithful. These are permanent comparisons, not Tier 1 winners.
+
+## One-block genome experiment
+
+M5 schedules are canonical versioned JSON over model/revision/runtime identity and per-block ordered operations. Repair is deterministic and syntax-only: it restores required blocks, resolves duplicate/exclusive operations, clamps declared strengths, and renumbers order without inventing runtime support. The capability registry accepts only registered ordered sequences; M5 proves ONNX Runtime `MatMulNBits` INT4 and dynamic `MatMulInteger` INT8, while unsupported sequences receive negative-infinity fitness.
+
+Run and verify the one-block experiment from the repository root:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest tests\genome tests\search\test_one_block.py -x
+& .\.venv\Scripts\python.exe -m squeeze.search --config configs\one-block-pythia-160m.toml
+& .\.venv\Scripts\python.exe -m squeeze.verify.one_block reports\one-block.json
+```
+
+The exhaustive seeded experiment fixes the output head at INT8, protects exactly one of 12 transformer blocks at INT8, and assigns the other 11 blocks to INT4. Every candidate therefore contains 44 scheduled `MatMulNBits` kernels plus 5 scheduled `MatMulInteger` kernels, with no scheduled dense fallback. Fitness is `log2(actual FP16 source bytes / actual ONNX artifact bytes) - 2*mean token KL` on the pinned 128-by-64 probe. A content-addressed FP32-logit cache avoids recomputing the reference for every candidate; its identity includes the probe and reference-artifact hashes.
+
+The independently accepted report is `reports/one-block.json`, SHA-256 `55E8EAEF7788AF6A7419CF1668DA5CC03E52A408EB1DF6CDC554C117A21C683B`, with immutable snapshot SHA-256 `FF4DB4ACA5A44EB4BE2F810344B5888BB30A150F3584CBBD46914D035109CEE6` and implementation commit `1d07071934dfce9b05c61b944e456c4d23e6df4a`. It evaluates all 12 unique schedules and identifies `gpt_neox.layers.8` as both maximum fitness and minimum measured KL when protected: 242,926,921 bytes, KL `0.2544883475638926`, and fitness `0.11738650640121162`. Independent validation reran the exact command, rehashed all candidate files, reproduced the same champion/metrics, and loaded the champion solely with `CPUExecutionProvider`, including empty-past cached decoding.
+
+Tier 1 whole-model search, Stage-2 frontier evaluation, export, checkpoint/resume, watchdog, and mutation-arm comparisons remain pending until their M6+ gates pass.

@@ -93,7 +93,7 @@ Validation:
 
 ## M5 - One-block genome and evaluator glue
 
-Status: in progress
+Status: complete; independently validated on 2026-07-18
 
 Acceptance criteria:
 
@@ -110,7 +110,7 @@ Validation:
 
 ## M6 - Tier 1 whole-model search
 
-Status: pending
+Status: in progress
 
 Acceptance criteria:
 
