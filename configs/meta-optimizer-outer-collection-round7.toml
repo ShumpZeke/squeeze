@@ -1,0 +1,22 @@
+schema_version = 1
+mode = "collection"
+tier1_config_path = "tier1-pythia-160m.toml"
+active_report_path = "../reports/meta-optimizer-active-round7.json"
+output_path = "../reports/meta-optimizer-outer-collection-round7.json"
+repeats = 3
+
+[tokenizer]
+tokenizer_json_sha256 = "c24618a1b3e6a38167beff1c72cffd126c3a66254347304b50547d12c5f25624"
+special_tokens_map_sha256 = "6f50ab5a5a509a1c309d6171f339b196a900dc9c99ad0408ff23bb615fdae7ad"
+tokenizer_config_semantic_sha256 = "efb292e90ba50f57e37222c787d599a99d4214a607a3b67eae69c2f17db77f1d"
+ignored_config_fields = ["special_tokens_map_file"]
+
+[[outer_models]]
+label = "step50000"
+branch = "step50000"
+revision = "3085a4c2797db9241b08d20aafc033f9aede42dd"
+
+[[outer_models]]
+label = "step100000"
+branch = "step100000"
+revision = "c507d0e63f5a7a833b1b1866116a04cc3e74dc70"
