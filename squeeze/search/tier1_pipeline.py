@@ -29,6 +29,7 @@ from squeeze.baselines.onnx_artifacts import (
     artifact_receipt,
     ensure_reference_model,
     sha256_file,
+    validate_cached_model,
 )
 from squeeze.baselines.pipeline import BaselineProtocol, _measure_variant
 from squeeze.baselines.runtime import CachedOnnxModel, create_cpu_session, create_cuda_session
@@ -61,6 +62,7 @@ from squeeze.search.tier1 import (
     INT4_256,
     INT8,
     PrecisionSpec,
+    full_fitness,
     schedule_to_node_specs,
     seeded_schedules,
 )
@@ -106,6 +108,8 @@ class Tier1Config:
     decode_new_tokens: int
     decode_warmups: int
     stage2_frontier_candidates: int
+    max_perplexity_degradation_percent: float
+    max_peak_ram_bytes: int
     local_llm_endpoint: str
     local_llm_model: str
     local_llm_timeout_seconds: float
@@ -185,6 +189,8 @@ def load_tier1_config(path: Path) -> Tier1Config:
         decode_new_tokens=int(stage1["decode_new_tokens"]),
         decode_warmups=int(stage1["decode_warmups"]),
         stage2_frontier_candidates=int(stage2["frontier_candidates"]),
+        max_perplexity_degradation_percent=float(stage2["max_perplexity_degradation_percent"]),
+        max_peak_ram_bytes=int(stage2["max_peak_ram_bytes"]),
         local_llm_endpoint=str(local_llm["endpoint"]),
         local_llm_model=str(local_llm["model"]),
         local_llm_timeout_seconds=float(local_llm["timeout_seconds"]),
@@ -218,6 +224,10 @@ def load_tier1_config(path: Path) -> Tier1Config:
         raise ValueError("Tier 1 Stage 1 weights must remain 1.0, 0.5, and 2.0")
     if config.islands < 2 or config.heldout_interval != 10:
         raise ValueError("Tier 1 requires at least two islands and generation-10 heldout checks")
+    if config.max_perplexity_degradation_percent != 10.0:
+        raise ValueError("Tier 1 Stage 2 perplexity hard-reject threshold must remain 10 percent")
+    if config.max_peak_ram_bytes != 8 * 1024**3:
+        raise ValueError("Tier 1 Stage 2 RAM budget must remain the 8 GiB target class")
     for value in (
         config.threads,
         config.batch_size,
@@ -641,9 +651,20 @@ def run_tier1(
     )
     if len(weight_nodes) != 49:
         raise ValueError(f"Tier 1 expected 49 scheduled weight nodes, received {len(weight_nodes)}")
-    evaluation_identity = hashlib.sha256(
-        json.dumps(
-            {
+    baseline_report_path = PROJECT_ROOT / "reports" / "baselines.json"
+    baseline_report = json.loads(baseline_report_path.read_text(encoding="utf-8"))
+    baseline_report_receipt = {
+        "path": baseline_report_path.relative_to(PROJECT_ROOT).as_posix(),
+        "bytes": baseline_report_path.stat().st_size,
+        "sha256": sha256_file(baseline_report_path),
+    }
+    fp32_baseline = next(
+        item for item in baseline_report["results"] if item["variant_id"] == "fp32-reference"
+    )
+    uniform4 = next(
+        item for item in baseline_report["results"] if item["variant_id"] == "uniform-int4"
+    )
+    evaluation_identity_components = {
                 "config": config.snapshot(),
                 "source_fp16_sha256": source_fp16["sha256"],
                 "reference_artifact": reference_receipt,
@@ -658,7 +679,11 @@ def run_tier1(
                     "speed": config.speed_weight,
                     "kl": config.kl_weight,
                 },
-            },
+                "committed_baseline_report": baseline_report_receipt,
+            }
+    evaluation_identity = hashlib.sha256(
+        json.dumps(
+            evaluation_identity_components,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -752,8 +777,6 @@ def run_tier1(
             }
         )
 
-    baseline_report = json.loads((PROJECT_ROOT / "reports" / "baselines.json").read_text(encoding="utf-8"))
-    uniform4 = next(item for item in baseline_report["results"] if item["variant_id"] == "uniform-int4")
     dominance = [
         item
         for item in evaluations
@@ -768,17 +791,32 @@ def run_tier1(
     if not dominance:
         raise RuntimeError("Tier 1 search did not find a non-uniform schedule that dominates uniform INT4")
 
-    stage1_provider_audit = _profile_stage1_provider_placement(
-        ensure(search.champion.schedule)["model_path"],
-        threads=config.threads,
-    )
-
     archive_fingerprints = {entry.fingerprint for entry in search.archive.entries()}
-    frontier = sorted(
-        [item for item in search.evaluated if item.fingerprint in archive_fingerprints],
+    archive_candidates = [item for item in search.evaluated if item.fingerprint in archive_fingerprints]
+    promotion_order = [
+        search.champion,
+        max(dominance, key=lambda item: (item["metrics"]["fitness"], item["schedule_fingerprint"])),
+        min(archive_candidates, key=lambda item: (item.metrics.kl_divergence, item.fingerprint)),
+    ]
+    promotion_order.extend(sorted(
+        archive_candidates,
         key=lambda item: (item.metrics.fitness, item.fingerprint),
         reverse=True,
-    )[: config.stage2_frontier_candidates]
+    ))
+    frontier = []
+    promoted_fingerprints: set[str] = set()
+    for item in promotion_order:
+        fingerprint = item["schedule_fingerprint"] if isinstance(item, dict) else item.fingerprint
+        if fingerprint in promoted_fingerprints:
+            continue
+        promoted_fingerprints.add(fingerprint)
+        frontier.append(
+            next(candidate for candidate in search.evaluated if candidate.fingerprint == fingerprint)
+        )
+        if len(frontier) == config.stage2_frontier_candidates:
+            break
+    if len(frontier) != config.stage2_frontier_candidates:
+        raise RuntimeError("Tier 1 Stage 2 could not select the configured number of distinct candidates")
     baseline_protocol = _baseline_protocol(config)
     stage2 = []
     for item in frontier:
@@ -791,13 +829,87 @@ def run_tier1(
             probe_windows=assets.probe_windows,
             protocol=baseline_protocol,
         )
+        runtime = {
+            "accepted": True,
+            **validate_cached_model(details["model_path"], threads=config.threads),
+        }
+        computed = full_fitness(
+            source_bytes=source_fp16["bytes"],
+            artifact_bytes=details["artifact"]["total_bytes"],
+            candidate_tok_per_s=metrics["tok_per_s"],
+            reference_tok_per_s=fp32_baseline["metrics"]["tok_per_s"],
+            kl_divergence=metrics["kl_divergence"],
+            candidate_perplexity=metrics["perplexity"],
+            reference_perplexity=fp32_baseline["metrics"]["perplexity"],
+            peak_ram_bytes=metrics["peak_ram_bytes"],
+            max_peak_ram_bytes=config.max_peak_ram_bytes,
+            runtime_valid=runtime.get("accepted") is True,
+        )
         stage2.append(
             {
                 "schedule_fingerprint": item.fingerprint,
                 "metrics": metrics,
                 "details": measurement_details,
+                "runtime": runtime,
+                "full_fitness": {
+                    "fitness": "-inf" if computed.hard_rejected else computed.fitness,
+                    "size_term": computed.size_term,
+                    "speed_term": computed.speed_term,
+                    "kl_term": computed.kl_term,
+                    "perplexity_penalty": computed.perplexity_penalty,
+                    "perplexity_degradation_percent": computed.perplexity_degradation_percent,
+                    "hard_rejected": computed.hard_rejected,
+                    "rejection_reasons": list(computed.rejection_reasons),
+                },
             }
         )
+
+    stage2_by_fingerprint = {item["schedule_fingerprint"]: item for item in stage2}
+    dominance_fingerprints = {item["schedule_fingerprint"] for item in dominance}
+    accepted_dominators = [
+        item
+        for item in stage2
+        if item["schedule_fingerprint"] in dominance_fingerprints
+        and not item["full_fitness"]["hard_rejected"]
+    ]
+    if not accepted_dominators:
+        rejected = {
+            item["schedule_fingerprint"]: item["full_fitness"]
+            for item in stage2
+        }
+        raise RuntimeError(
+            "Tier 1 Stage 2 hard-rejected every promoted committed-baseline dominator: "
+            + json.dumps(rejected, sort_keys=True)
+        )
+    final_champion = max(
+        accepted_dominators,
+        key=lambda item: (item["full_fitness"]["fitness"], item["schedule_fingerprint"]),
+    )
+    final_champion_evaluation = next(
+        item for item in evaluations
+        if item["schedule_fingerprint"] == final_champion["schedule_fingerprint"]
+    )
+    final_champion_search_item = next(
+        item for item in search.evaluated
+        if item.fingerprint == final_champion["schedule_fingerprint"]
+    )
+    stage1_provider_audit = _profile_stage1_provider_placement(
+        ensure(final_champion_search_item.schedule)["model_path"],
+        threads=config.threads,
+    )
+    stage2_archive = [
+        {
+            "schedule_fingerprint": fingerprint,
+            "validation_status": (
+                "provisional"
+                if fingerprint not in stage2_by_fingerprint
+                else "hard-rejected"
+                if stage2_by_fingerprint[fingerprint]["full_fitness"]["hard_rejected"]
+                else "accepted"
+            ),
+        }
+        for fingerprint in sorted(archive_fingerprints)
+    ]
 
     provenance = {
         "config_snapshot": config.snapshot(),
@@ -825,6 +937,7 @@ def run_tier1(
         },
         "provenance": provenance,
         "evaluation_identity": evaluation_identity,
+        "evaluation_identity_components": evaluation_identity_components,
         "reference": {
             "source_fp16": source_fp16,
             "stage1_fp32_target_cpu": {
@@ -848,6 +961,14 @@ def run_tier1(
                 "path": heldout_reference_cache.relative_to(PROJECT_ROOT).as_posix(),
                 **heldout_cache_manifest,
             },
+            "stage2_fp32": {
+                "baseline_report": baseline_report_receipt,
+                "metrics": fp32_baseline["metrics"],
+            },
+            "committed_uniform_int4": {
+                "artifact_bytes": uniform4["artifact"]["total_bytes"],
+                "kl_divergence": uniform4["metrics"]["kl_divergence"],
+            },
         },
         "local_llm": {**proposer_health, "proposal_stats": proposer.stats()},
         "stage1_provider_audit": stage1_provider_audit,
@@ -866,16 +987,24 @@ def run_tier1(
             },
         },
         "evaluations": evaluations,
-        "champion": {
+        "stage1_champion": {
             "schedule_fingerprint": search.champion.fingerprint,
             "metrics": asdict(search.champion.metrics),
+        },
+        "champion": {
+            "schedule_fingerprint": final_champion["schedule_fingerprint"],
+            "stage1_metrics": final_champion_evaluation["metrics"],
+            "stage2_metrics": final_champion["metrics"],
+            "full_fitness": final_champion["full_fitness"],
         },
         "uniform_int4_comparison": {
             "baseline_artifact_bytes": uniform4["artifact"]["total_bytes"],
             "baseline_kl_divergence": uniform4["metrics"]["kl_divergence"],
+            "baseline_report_sha256": baseline_report_receipt["sha256"],
             "dominating_schedule_fingerprints": sorted(item["schedule_fingerprint"] for item in dominance),
         },
         "stage2_frontier": stage2,
+        "stage2_archive": stage2_archive,
         "disk_guardrails": {"before": before_disk, "final": _disk_guardrail()},
     }
     validate_tier1_report(immutable_payload)

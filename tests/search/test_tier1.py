@@ -1,3 +1,4 @@
+import math
 import random
 
 from squeeze.search.tier1 import (
@@ -5,12 +6,80 @@ from squeeze.search.tier1 import (
     INT4_256,
     INT8,
     build_schedule,
+    full_fitness,
     mutate_random,
     pythia_weight_layout,
     schedule_assignments,
     schedule_to_node_specs,
     seeded_schedules,
 )
+
+
+def test_full_fitness_hard_rejects_excess_perplexity_or_invalid_runtime() -> None:
+    accepted = full_fitness(
+        source_bytes=400,
+        artifact_bytes=200,
+        candidate_tok_per_s=120.0,
+        reference_tok_per_s=100.0,
+        kl_divergence=0.1,
+        candidate_perplexity=10.5,
+        reference_perplexity=10.0,
+        peak_ram_bytes=2_000,
+        max_peak_ram_bytes=8_000,
+        runtime_valid=True,
+    )
+    expected = math.log2(2) + 0.5 * math.log2(1.2) - 0.2 - 4.0
+    assert accepted.fitness == expected
+    assert accepted.hard_rejected is False
+    assert accepted.rejection_reasons == ()
+
+    ppl_reject = full_fitness(
+        source_bytes=400,
+        artifact_bytes=200,
+        candidate_tok_per_s=120.0,
+        reference_tok_per_s=100.0,
+        kl_divergence=0.1,
+        candidate_perplexity=11.01,
+        reference_perplexity=10.0,
+        peak_ram_bytes=2_000,
+        max_peak_ram_bytes=8_000,
+        runtime_valid=True,
+    )
+    assert ppl_reject.fitness == -math.inf
+    assert ppl_reject.rejection_reasons == ("perplexity-degradation-over-10-percent",)
+
+    runtime_reject = full_fitness(
+        source_bytes=400,
+        artifact_bytes=200,
+        candidate_tok_per_s=120.0,
+        reference_tok_per_s=100.0,
+        kl_divergence=0.1,
+        candidate_perplexity=10.0,
+        reference_perplexity=10.0,
+        peak_ram_bytes=2_000,
+        max_peak_ram_bytes=8_000,
+        runtime_valid=False,
+    )
+    assert runtime_reject.fitness == -math.inf
+    assert runtime_reject.rejection_reasons == ("runtime-invalid",)
+
+
+def test_full_fitness_hard_rejects_invalid_or_excessive_ram() -> None:
+    for peak_ram in (-1, 8_001):
+        result = full_fitness(
+            source_bytes=400,
+            artifact_bytes=200,
+            candidate_tok_per_s=120.0,
+            reference_tok_per_s=100.0,
+            kl_divergence=0.1,
+            candidate_perplexity=10.0,
+            reference_perplexity=10.0,
+            peak_ram_bytes=peak_ram,
+            max_peak_ram_bytes=8_000,
+            runtime_valid=True,
+        )
+        assert result.fitness == -math.inf
+        assert result.hard_rejected is True
 
 
 def test_weight_layout_covers_all_49_exported_weights() -> None:

@@ -3,7 +3,7 @@ seed = 1729
 threads = 6
 batch_size = 2
 output_path = "reports/tier1.json"
-checkpoint_path = "checkpoints/tier1-pythia-160m.json"
+checkpoint_path = "checkpoints/tier1-pythia-160m-hardgate.json"
 lockfile_path = "requirements/baselines-lock.txt"
 
 [model]
@@ -45,6 +45,8 @@ decode_warmups = 1
 
 [stage2]
 frontier_candidates = 3
+max_perplexity_degradation_percent = 10.0
+max_peak_ram_bytes = 8589934592
 
 [local_llm]
 endpoint = "http://127.0.0.1:1234"

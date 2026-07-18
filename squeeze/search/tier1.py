@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import random
 import re
 
@@ -23,6 +24,89 @@ class PrecisionSpec:
     bits: int
     block_size: int | None
     backend: str
+
+
+@dataclass(frozen=True)
+class FullFitness:
+    fitness: float
+    size_term: float
+    speed_term: float
+    kl_term: float
+    perplexity_penalty: float
+    perplexity_degradation_percent: float
+    hard_rejected: bool
+    rejection_reasons: tuple[str, ...]
+
+
+def full_fitness(
+    *,
+    source_bytes: int,
+    artifact_bytes: int,
+    candidate_tok_per_s: float,
+    reference_tok_per_s: float,
+    kl_divergence: float,
+    candidate_perplexity: float,
+    reference_perplexity: float,
+    peak_ram_bytes: int,
+    max_peak_ram_bytes: int,
+    runtime_valid: bool,
+) -> FullFitness:
+    """Compute ADR-2 fitness and its fail-closed hard-rejection decision."""
+    numeric = (
+        source_bytes,
+        artifact_bytes,
+        candidate_tok_per_s,
+        reference_tok_per_s,
+        kl_divergence,
+        candidate_perplexity,
+        reference_perplexity,
+        peak_ram_bytes,
+        max_peak_ram_bytes,
+    )
+    invalid_metric = (
+        any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in numeric)
+        or any(not math.isfinite(float(value)) for value in numeric)
+        or source_bytes <= 0
+        or artifact_bytes <= 0
+        or candidate_tok_per_s <= 0
+        or reference_tok_per_s <= 0
+        or kl_divergence < 0
+        or candidate_perplexity <= 0
+        or reference_perplexity <= 0
+        or peak_ram_bytes < 0
+        or max_peak_ram_bytes <= 0
+    )
+    reasons: list[str] = []
+    if invalid_metric:
+        reasons.append("invalid-metric")
+        return FullFitness(-math.inf, math.nan, math.nan, math.nan, math.nan, math.nan, True, tuple(reasons))
+
+    ppl_degradation = (
+        (float(candidate_perplexity) - float(reference_perplexity))
+        / float(reference_perplexity)
+        * 100.0
+    )
+    size_term = math.log2(float(source_bytes) / float(artifact_bytes))
+    speed_term = 0.5 * math.log2(float(candidate_tok_per_s) / float(reference_tok_per_s))
+    kl_term = -2.0 * float(kl_divergence)
+    perplexity_penalty = -max(0.0, ppl_degradation - 1.0)
+    if not runtime_valid:
+        reasons.append("runtime-invalid")
+    if peak_ram_bytes > max_peak_ram_bytes:
+        reasons.append("ram-budget-exceeded")
+    if ppl_degradation > 10.0:
+        reasons.append("perplexity-degradation-over-10-percent")
+    fitness = -math.inf if reasons else size_term + speed_term + kl_term + perplexity_penalty
+    return FullFitness(
+        fitness,
+        size_term,
+        speed_term,
+        kl_term,
+        perplexity_penalty,
+        ppl_degradation,
+        bool(reasons),
+        tuple(reasons),
+    )
 
 
 INT4_128 = PrecisionSpec("int4-block128", 4, 128, "onnx-matmul-nbits")

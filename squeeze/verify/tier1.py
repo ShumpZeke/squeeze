@@ -89,6 +89,32 @@ def verify_report(report_path: Path, *, project_root: Path = PROJECT_ROOT) -> di
     ):
         raise ValueError("Tier 1 Stage 1 reference-speed cache payload changed")
 
+    stage2_reference = report["reference"]["stage2_fp32"]
+    baseline_receipt = stage2_reference["baseline_report"]
+    baseline_path = _inside_project(project_root, baseline_receipt["path"])
+    _verify_file(
+        baseline_path,
+        byte_count=baseline_receipt["bytes"],
+        sha256=baseline_receipt["sha256"],
+        label="Tier 1 committed baseline report",
+    )
+    baseline_payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    fp32 = next(
+        item for item in baseline_payload.get("results", [])
+        if item.get("variant_id") == "fp32-reference"
+    )
+    uniform4 = next(
+        item for item in baseline_payload.get("results", [])
+        if item.get("variant_id") == "uniform-int4"
+    )
+    if fp32.get("metrics") != stage2_reference["metrics"]:
+        raise ValueError("Tier 1 Stage 2 FP32 metrics differ from the committed baseline")
+    if report["reference"]["committed_uniform_int4"] != {
+        "artifact_bytes": uniform4["artifact"]["total_bytes"],
+        "kl_divergence": uniform4["metrics"]["kl_divergence"],
+    }:
+        raise ValueError("Tier 1 uniform INT4 comparison differs from the committed baseline")
+
     checkpoint = report["search"]["checkpoint"]
     checkpoint_path = _inside_project(project_root, checkpoint["path"])
     _verify_file(
@@ -115,6 +141,10 @@ def verify_report(report_path: Path, *, project_root: Path = PROJECT_ROOT) -> di
         raise ValueError("Tier 1 checkpoint evaluator identity changed")
 
     champion = report["champion"]["schedule_fingerprint"]
+    champion_stage2 = next(
+        item for item in report["stage2_frontier"]
+        if item["schedule_fingerprint"] == champion
+    )
     receipts = []
     champion_model_path: Path | None = None
     for evaluation in report["evaluations"]:
@@ -155,6 +185,8 @@ def verify_report(report_path: Path, *, project_root: Path = PROJECT_ROOT) -> di
         if schedule.fingerprint() == champion:
             champion_model_path = model_path
             runtime = validate_cached_model(model_path, threads=6)
+            if {"accepted": True, **runtime} != champion_stage2["runtime"]:
+                raise ValueError("Tier 1 champion Stage 2 runtime receipt changed")
         receipts.append(
             {
                 "schedule_fingerprint": schedule.fingerprint(),

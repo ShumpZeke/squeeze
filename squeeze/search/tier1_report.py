@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from typing import Any
+
+from squeeze.search.tier1 import full_fitness
 
 
 SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -43,6 +47,14 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
     _sha(provenance["lockfile_sha256"], "Tier 1 lock fingerprint")
     _sha(provenance["probe_sha256"], "Tier 1 probe fingerprint")
     _sha(report.get("evaluation_identity"), "Tier 1 evaluator identity")
+    identity_components = report.get("evaluation_identity_components")
+    if not isinstance(identity_components, dict):
+        raise ValueError("Tier 1 evaluator identity components are missing")
+    expected_identity = hashlib.sha256(
+        json.dumps(identity_components, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if report["evaluation_identity"].lower() != expected_identity:
+        raise ValueError("Tier 1 evaluator identity does not match its components")
 
     source = report.get("reference", {}).get("source_fp16")
     if not isinstance(source, dict) or not isinstance(source.get("bytes"), int) or source["bytes"] <= 0:
@@ -66,6 +78,34 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
     ):
         raise ValueError("Tier 1 Stage 1 reference-speed cache receipt is missing")
     _sha(speed_cache.get("sha256"), "Tier 1 Stage 1 reference-speed cache fingerprint")
+    stage2_reference = report.get("reference", {}).get("stage2_fp32")
+    baseline_report = stage2_reference.get("baseline_report") if isinstance(stage2_reference, dict) else None
+    stage2_reference_metrics = stage2_reference.get("metrics") if isinstance(stage2_reference, dict) else None
+    if (
+        not isinstance(baseline_report, dict)
+        or not isinstance(baseline_report.get("path"), str)
+        or not isinstance(baseline_report.get("bytes"), int)
+        or baseline_report["bytes"] <= 0
+        or not isinstance(stage2_reference_metrics, dict)
+    ):
+        raise ValueError("Tier 1 committed Stage 2 baseline receipt is missing")
+    _sha(baseline_report.get("sha256"), "Tier 1 Stage 2 baseline report fingerprint")
+    if identity_components.get("committed_baseline_report") != baseline_report:
+        raise ValueError("Tier 1 baseline identity is absent from evaluator identity")
+    for name in ("perplexity", "kl_divergence", "tok_per_s", "peak_ram_bytes"):
+        value = stage2_reference_metrics.get(name)
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError(f"Tier 1 Stage 2 reference metric is invalid: {name}")
+    if (
+        stage2_reference_metrics["perplexity"] <= 0
+        or stage2_reference_metrics["kl_divergence"] < 0
+        or stage2_reference_metrics["tok_per_s"] <= 0
+        or stage2_reference_metrics["peak_ram_bytes"] <= 0
+    ):
+        raise ValueError("Tier 1 Stage 2 reference metrics are outside their valid domains")
+    committed_uniform4 = report.get("reference", {}).get("committed_uniform_int4")
+    if not isinstance(committed_uniform4, dict):
+        raise ValueError("Tier 1 committed uniform INT4 baseline metrics are missing")
     provider_audit = report.get("stage1_provider_audit")
     if (
         not isinstance(provider_audit, dict)
@@ -164,21 +204,28 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
             raise ValueError("Tier 1 candidate node specs are missing")
         by_fingerprint[evaluation["schedule_fingerprint"]] = evaluation
 
-    champion = report.get("champion")
+    stage1_champion = report.get("stage1_champion")
     expected_champion = max(
         evaluations,
         key=lambda item: (item["metrics"]["fitness"], item["schedule_fingerprint"]),
     )
     if (
-        not isinstance(champion, dict)
-        or champion.get("schedule_fingerprint") != expected_champion["schedule_fingerprint"]
-        or champion.get("metrics") != expected_champion["metrics"]
+        not isinstance(stage1_champion, dict)
+        or stage1_champion.get("schedule_fingerprint") != expected_champion["schedule_fingerprint"]
+        or stage1_champion.get("metrics") != expected_champion["metrics"]
     ):
-        raise ValueError("Tier 1 champion is not the maximum-fitness candidate")
+        raise ValueError("Tier 1 Stage 1 champion is not the maximum-fitness candidate")
 
     comparison = report.get("uniform_int4_comparison")
     if not isinstance(comparison, dict):
         raise ValueError("Tier 1 uniform INT4 comparison is missing")
+    if comparison.get("baseline_report_sha256") != baseline_report["sha256"]:
+        raise ValueError("Tier 1 uniform INT4 baseline identity is not bound to Stage 2 provenance")
+    if (
+        comparison.get("baseline_artifact_bytes") != committed_uniform4.get("artifact_bytes")
+        or comparison.get("baseline_kl_divergence") != committed_uniform4.get("kl_divergence")
+    ):
+        raise ValueError("Tier 1 comparison does not match the committed baseline")
     dominating = comparison.get("dominating_schedule_fingerprints")
     if not isinstance(dominating, list) or not dominating:
         raise ValueError("Tier 1 measured dominance set is empty")
@@ -203,3 +250,99 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
         raise ValueError("Tier 1 Stage 2 frontier result count is incomplete")
     if any(item.get("schedule_fingerprint") not in by_fingerprint for item in stage2):
         raise ValueError("Tier 1 Stage 2 result does not name an evaluated schedule")
+    stage2_by_fingerprint: dict[str, dict[str, Any]] = {}
+    for item in stage2:
+        fingerprint = item["schedule_fingerprint"]
+        metrics = item.get("metrics")
+        if not isinstance(metrics, dict):
+            raise ValueError("Tier 1 Stage 2 metrics are missing")
+        for name in ("perplexity", "kl_divergence", "tok_per_s", "peak_ram_bytes"):
+            value = metrics.get(name)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                raise ValueError(f"Tier 1 Stage 2 metric is invalid: {name}")
+        if (
+            metrics["perplexity"] <= 0
+            or metrics["kl_divergence"] < 0
+            or metrics["tok_per_s"] <= 0
+            or metrics["peak_ram_bytes"] <= 0
+        ):
+            raise ValueError("Tier 1 Stage 2 metric is outside its valid domain")
+        runtime = item.get("runtime")
+        runtime_valid = (
+            isinstance(runtime, dict)
+            and runtime.get("accepted") is True
+            and runtime.get("providers") == ["CPUExecutionProvider"]
+            and runtime.get("inputs") == 26
+            and runtime.get("outputs") == 25
+            and runtime.get("zero_length_past_validated") is True
+        )
+        evaluation = by_fingerprint[fingerprint]
+        computed = full_fitness(
+            source_bytes=source["bytes"],
+            artifact_bytes=evaluation["metrics"]["artifact_bytes"],
+            candidate_tok_per_s=metrics["tok_per_s"],
+            reference_tok_per_s=stage2_reference_metrics["tok_per_s"],
+            kl_divergence=metrics["kl_divergence"],
+            candidate_perplexity=metrics["perplexity"],
+            reference_perplexity=stage2_reference_metrics["perplexity"],
+            peak_ram_bytes=metrics["peak_ram_bytes"],
+            max_peak_ram_bytes=int(config["max_peak_ram_bytes"]),
+            runtime_valid=runtime_valid,
+        )
+        expected_full = {
+            "fitness": "-inf" if computed.hard_rejected else computed.fitness,
+            "size_term": computed.size_term,
+            "speed_term": computed.speed_term,
+            "kl_term": computed.kl_term,
+            "perplexity_penalty": computed.perplexity_penalty,
+            "perplexity_degradation_percent": computed.perplexity_degradation_percent,
+            "hard_rejected": computed.hard_rejected,
+            "rejection_reasons": list(computed.rejection_reasons),
+        }
+        if item.get("full_fitness") != expected_full:
+            raise ValueError("Tier 1 Stage 2 full fitness or hard-rejection decision changed")
+        stage2_by_fingerprint[fingerprint] = item
+
+    archive = report.get("stage2_archive")
+    if not isinstance(archive, list) or not archive:
+        raise ValueError("Tier 1 Stage 2 archive status is missing")
+    archive_fingerprints = [item.get("schedule_fingerprint") for item in archive]
+    if len(archive_fingerprints) != len(set(archive_fingerprints)):
+        raise ValueError("Tier 1 Stage 2 archive contains duplicate schedules")
+    for item in archive:
+        fingerprint = item.get("schedule_fingerprint")
+        if fingerprint not in by_fingerprint:
+            raise ValueError("Tier 1 Stage 2 archive names an unknown schedule")
+        measured = stage2_by_fingerprint.get(fingerprint)
+        expected_status = (
+            "provisional"
+            if measured is None
+            else "hard-rejected"
+            if measured["full_fitness"]["hard_rejected"]
+            else "accepted"
+        )
+        if item.get("validation_status") != expected_status:
+            raise ValueError("Tier 1 Stage 2 archive validation status changed")
+
+    accepted_dominators = [
+        stage2_by_fingerprint[fingerprint]
+        for fingerprint in dominating
+        if fingerprint in stage2_by_fingerprint
+        and not stage2_by_fingerprint[fingerprint]["full_fitness"]["hard_rejected"]
+    ]
+    if not accepted_dominators:
+        raise ValueError("Tier 1 has no Stage 2-valid non-uniform committed-baseline dominator")
+    expected_final = max(
+        accepted_dominators,
+        key=lambda item: (item["full_fitness"]["fitness"], item["schedule_fingerprint"]),
+    )
+    champion = report.get("champion")
+    final_evaluation = by_fingerprint[expected_final["schedule_fingerprint"]]
+    if (
+        not isinstance(champion, dict)
+        or champion.get("schedule_fingerprint") != expected_final["schedule_fingerprint"]
+        or champion.get("stage1_metrics") != final_evaluation["metrics"]
+        or champion.get("stage2_metrics") != expected_final["metrics"]
+        or champion.get("full_fitness") != expected_final["full_fitness"]
+    ):
+        raise ValueError("Tier 1 final champion is not the best Stage 2-valid dominator")

@@ -1,0 +1,40 @@
+schema_version = 1
+seed = 20260718
+
+[model]
+id = "EleutherAI/pythia-160m"
+revision = "50f5173d932e8e61f858120bcb800b97af589f46"
+block_count = 12
+
+[artifacts]
+source_fp16 = "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf"
+probe_text = "artifacts/search/tier1-gguf/reference/fitness-probe.txt"
+base_logits = "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin"
+candidate_root = "artifacts/search/tier1-gguf/candidates"
+output = "reports/tier1-gguf.json"
+committed_baseline_report = "reports/baselines.json"
+lockfile = "requirements/baselines-lock.txt"
+
+[toolchain]
+release = "b10066"
+commit = "86a9c79f866799eb0e7e89c03578ccfbcc5d808e"
+binary_archive = "tools/llama.cpp/b10066/llama-b10066-bin-win-cpu-x64.zip"
+binary_archive_sha256 = "c4edaaf7f06652e57dd5cf302e719bbc761117e823b6bb3fa34b89945fb32b5f"
+source_archive = "tools/llama.cpp/b10066/llama.cpp-b10066-source.zip"
+source_archive_sha256 = "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9a6f3fbebb"
+quantizer = "tools/llama.cpp/b10066/bin/llama-quantize.exe"
+perplexity = "tools/llama.cpp/b10066/bin/llama-perplexity.exe"
+bench = "tools/llama.cpp/b10066/bin/llama-bench.exe"
+
+[measurement]
+threads = 6
+context_tokens = 512
+chunks = 16
+decode_prompt_tokens = 128
+decode_new_tokens = 128
+decode_repetitions = 3
+
+[gate]
+max_perplexity_degradation_percent = 10.0
+max_peak_ram_bytes = 8589934592
+metric_replay_relative_tolerance = 0.02
