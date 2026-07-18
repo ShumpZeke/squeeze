@@ -135,6 +135,7 @@ def run_active_evaluation(
     learned_budget: int,
     random_budget: int,
     seed: int,
+    ensemble_weighting: str = "uniform",
 ) -> dict[str, Any]:
     _require_reproducible_git_state()
     config_path = _inside_project(config_path)
@@ -172,6 +173,7 @@ def run_active_evaluation(
         dataset_path=dataset_path,
         manifest_path=manifest_path,
         device="cpu",
+        weighting=ensemble_weighting,
     )
     existing_fingerprints.update(
         str(row.get("action", {}).get("schedule_fingerprint") or "")
@@ -305,7 +307,7 @@ def run_active_evaluation(
         prior_active_random_fitness=tuple(prior_random_fitness),
     )
     ensemble_receipts = []
-    for run_dir in run_dirs:
+    for run_dir, member_weight in zip(run_dirs, scorer.member_weights, strict=True):
         report_path = run_dir / "report.json"
         latest_path = run_dir / "latest.json"
         report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -317,6 +319,7 @@ def run_active_evaluation(
                 "model_tensor_sha256": report["model_tensor_sha256"],
                 "seed": report["config"]["training"]["seed"],
                 "arm": report["arm"],
+                "weight": member_weight,
             }
         )
     immutable_payload: dict[str, Any] = {
@@ -348,6 +351,7 @@ def run_active_evaluation(
             "matched_random_budget": random_budget,
             "parent_fingerprints": [item["schedule_fingerprint"] for item in ranked_parents],
             "policy": "50-percent-exploit-25-percent-uncertainty-remainder-novelty",
+            "ensemble_weighting": ensemble_weighting,
         },
         "evaluations": measured,
         "comparison": comparison,
@@ -378,6 +382,11 @@ def main() -> int:
     parser.add_argument("--learned-budget", type=int, default=4)
     parser.add_argument("--random-budget", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1729)
+    parser.add_argument(
+        "--ensemble-weighting",
+        choices=("uniform", "validation-softmax"),
+        default="uniform",
+    )
     args = parser.parse_args()
     report = run_active_evaluation(
         config_path=args.config,
@@ -390,6 +399,7 @@ def main() -> int:
         learned_budget=args.learned_budget,
         random_budget=args.random_budget,
         seed=args.seed,
+        ensemble_weighting=args.ensemble_weighting,
     )
     print(json.dumps({"status": report["status"], "comparison": report["comparison"]}, indent=2))
     return 0 if report["comparison"]["accepted"] else 2

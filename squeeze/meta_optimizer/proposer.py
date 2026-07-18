@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import random
-from typing import Protocol, Sequence
+from typing import Mapping, Protocol, Sequence
 
 import torch
 
@@ -27,6 +28,38 @@ class ScheduleScorer(Protocol):
     def score_many(
         self, action_tokens: Sequence[tuple[str, ...]]
     ) -> tuple[tuple[float, float], ...]: ...
+
+
+def validation_ensemble_weights(
+    reports: Sequence[Mapping[str, object]],
+    *,
+    temperature: float = 0.25,
+) -> tuple[float, ...]:
+    if not reports:
+        raise ValueError("validation weighting requires at least one report")
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("validation weighting temperature must be positive")
+    scores: list[float] = []
+    for report in reports:
+        evaluation = report.get("evaluation")
+        validation = evaluation.get("validation") if isinstance(evaluation, Mapping) else None
+        if not isinstance(validation, Mapping):
+            raise ValueError("ensemble report is missing validation metrics")
+        pairwise = float(validation.get("pairwise_accuracy", math.nan))
+        spearman = float(validation.get("spearman", math.nan))
+        if (
+            not math.isfinite(pairwise)
+            or not 0.0 <= pairwise <= 1.0
+            or not math.isfinite(spearman)
+            or not -1.0 <= spearman <= 1.0
+        ):
+            raise ValueError("ensemble validation metrics are invalid")
+        # Both terms map to [0, 1]. Test metrics are deliberately never read.
+        scores.append(0.5 * pairwise + 0.25 * (spearman + 1.0))
+    maximum = max(scores)
+    unnormalized = [math.exp((score - maximum) / temperature) for score in scores]
+    total = sum(unnormalized)
+    return tuple(value / total for value in unnormalized)
 
 
 def schedule_action_tokens(schedule: Schedule) -> tuple[str, ...]:
@@ -82,16 +115,20 @@ class CheckpointEnsemble:
         dataset_path: Path,
         manifest_path: Path,
         device: str = "cpu",
+        weighting: str = "uniform",
+        validation_temperature: float = 0.25,
     ) -> None:
         if not run_dirs:
             raise ValueError("at least one ensemble run is required")
         self.device = torch.device(device)
         self.data, dataset_sha256 = _load_data(dataset_path, manifest_path)
         self.models: list[MetaOptimizerModel] = []
+        reports: list[Mapping[str, object]] = []
         for run_dir_value in run_dirs:
             run_dir = Path(run_dir_value)
             report_path = run_dir / "report.json"
             report = json.loads(report_path.read_text(encoding="utf-8"))
+            reports.append(report)
             if report.get("status") != "complete":
                 raise ValueError(f"ensemble member is incomplete: {run_dir}")
             if report.get("dataset_sha256") != dataset_sha256:
@@ -111,6 +148,16 @@ class CheckpointEnsemble:
             if _object_hash(model.state_dict()) != report.get("model_tensor_sha256"):
                 raise ValueError(f"ensemble member tensor hash mismatch: {run_dir}")
             self.models.append(model)
+        if weighting == "uniform":
+            self.member_weights = tuple(1.0 / len(self.models) for _ in self.models)
+        elif weighting == "validation-softmax":
+            self.member_weights = validation_ensemble_weights(
+                reports,
+                temperature=validation_temperature,
+            )
+        else:
+            raise ValueError(f"unknown ensemble weighting: {weighting}")
+        self.weighting = weighting
 
     def score_many(
         self, action_tokens: Sequence[tuple[str, ...]]
@@ -134,8 +181,14 @@ class CheckpointEnsemble:
             for model in self.models:
                 predictions.append(model(actions).metrics[:, fitness_index].float())
         stacked = torch.stack(predictions)
-        means = stacked.mean(dim=0)
-        uncertainty = stacked.std(dim=0, unbiased=False)
+        weights = torch.tensor(
+            self.member_weights,
+            dtype=stacked.dtype,
+            device=stacked.device,
+        ).unsqueeze(1)
+        means = (stacked * weights).sum(dim=0)
+        variance = (weights * (stacked - means.unsqueeze(0)).square()).sum(dim=0)
+        uncertainty = variance.clamp_min(0.0).sqrt()
         return tuple(
             (float(means[index].cpu()), float(uncertainty[index].cpu()))
             for index in range(len(action_tokens))

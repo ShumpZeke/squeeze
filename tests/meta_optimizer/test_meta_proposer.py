@@ -1,3 +1,5 @@
+import pytest
+
 from squeeze.search.tier1 import (
     INT4_256,
     INT8,
@@ -10,6 +12,7 @@ from squeeze.meta_optimizer.proposer import (
     enumerate_single_target_mutations,
     schedule_action_tokens,
     select_active_candidates,
+    validation_ensemble_weights,
 )
 
 
@@ -81,3 +84,40 @@ def test_active_batch_balances_exploitation_uncertainty_novelty_and_random() -> 
         "novelty",
     ]
     assert all(item["selection_role"] == "matched-random" for item in selection["random"])
+
+
+def test_validation_ensemble_weights_favor_strong_replicas_without_test_leakage() -> None:
+    reports = (
+        {
+            "evaluation": {
+                "validation": {"pairwise_accuracy": 0.95, "spearman": 0.96},
+                "test": {"pairwise_accuracy": 0.0, "spearman": -1.0},
+            }
+        },
+        {
+            "evaluation": {
+                "validation": {"pairwise_accuracy": 0.55, "spearman": 0.10},
+                "test": {"pairwise_accuracy": 1.0, "spearman": 1.0},
+            }
+        },
+        {
+            "evaluation": {
+                "validation": {"pairwise_accuracy": 0.45, "spearman": -0.05},
+                "test": {"pairwise_accuracy": 1.0, "spearman": 1.0},
+            }
+        },
+    )
+
+    weights = validation_ensemble_weights(reports, temperature=0.25)
+
+    assert sum(weights) == pytest.approx(1.0)
+    assert weights[0] > weights[1] > weights[2]
+    assert weights[0] > 0.70
+
+
+def test_validation_ensemble_weights_reject_invalid_metrics() -> None:
+    with pytest.raises(ValueError, match="validation"):
+        validation_ensemble_weights(
+            ({"evaluation": {"validation": {"pairwise_accuracy": 1.1, "spearman": 0.0}}},),
+            temperature=0.25,
+        )

@@ -298,12 +298,27 @@ def verify_report(report_path: Path) -> dict[str, object]:
         _verify_receipt(member["report"])
         _verify_receipt(member["latest"])
         run_dirs.append(_resolve(str(member["run_dir"])))
-    CheckpointEnsemble(
+    selection = report.get("selection")
+    weighting = (
+        str(selection.get("ensemble_weighting", "uniform"))
+        if isinstance(selection, Mapping)
+        else "uniform"
+    )
+    scorer = CheckpointEnsemble(
         run_dirs=run_dirs,
         dataset_path=dataset_path,
         manifest_path=manifest_path,
         device="cpu",
+        weighting=weighting,
     )
+    for index, member in enumerate(ensemble):
+        recorded_weight = member.get("weight")
+        if recorded_weight is None:
+            if weighting != "uniform":
+                raise ValueError("weighted ensemble member has no recorded weight")
+            continue
+        if not _close(float(recorded_weight), scorer.member_weights[index]):
+            raise ValueError("ensemble member weight does not recompute")
 
     source_report = json.loads(source_report_path.read_text(encoding="utf-8"))
     if report.get("evaluator_identity") != source_report.get("evaluation_identity"):
