@@ -1,0 +1,224 @@
+{
+  "dataset": {
+    "config": "wikitext-2-raw-v1",
+    "id": "Salesforce/wikitext",
+    "revision": "b08601e04326c79dfdd32d625aee71d232d685c3"
+  },
+  "environment": {
+    "cpu": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+    "cpu_affinity": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10
+    ],
+    "logical_cpu_count": 12,
+    "os": "Windows-11-10.0.26200-SP0",
+    "packages": {
+      "datasets": "5.0.0",
+      "huggingface_hub": "1.23.0",
+      "psutil": "7.2.2",
+      "torch": "2.11.0+cu128",
+      "transformers": "5.12.1"
+    },
+    "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+    "torch_threads": 6
+  },
+  "generated_at_utc": "2026-07-18T04:33:22.504039+00:00",
+  "mode": "full",
+  "model": {
+    "id": "EleutherAI/pythia-160m",
+    "revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+    "snapshot_path": "C:\\Users\\vardh\\.cache\\huggingface\\hub\\models--EleutherAI--pythia-160m\\snapshots\\50f5173d932e8e61f858120bcb800b97af589f46"
+  },
+  "protocol": {
+    "background_cpu_attempts": 3,
+    "background_cpu_sample_seconds": 1.0,
+    "conditioning_repetitions": 2,
+    "cooldown_seconds": 60.0,
+    "cpu_affinity_policy": "one-logical-per-physical-core",
+    "decode_aggregation": "total-tokens-over-total-seconds",
+    "decode_new_tokens": 512,
+    "decode_prompt_tokens": 64,
+    "decode_repetitions": 11,
+    "decode_warmups": 2,
+    "max_background_cpu_percent": 20.0,
+    "memory_metric": "windows-native-peak-private-commit-bytes",
+    "ppl_batch_size": 2,
+    "ppl_max_windows": null,
+    "ppl_target_tokens_per_window": 512,
+    "probe_samples": 128,
+    "probe_sequence_length": 64,
+    "process_priority": "high",
+    "protocol_version": 11,
+    "seed": 1729,
+    "smoke": false,
+    "torch_threads": 6
+  },
+  "runs": [
+    {
+      "details": {
+        "background_cpu_samples_percent": [
+          0.9
+        ],
+        "cpu_affinity": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10
+        ],
+        "decode_rates_tok_per_s": [
+          56.973805814296604,
+          57.203612358970155,
+          56.80485116092988,
+          56.45363948290319,
+          57.29932330505999,
+          56.83412415834914,
+          55.634379377738824,
+          55.43146930041454,
+          56.738934190140505,
+          56.202340456446414,
+          56.60248597013122
+        ],
+        "elapsed_seconds": 315.7499601999989,
+        "finished_at_utc": "2026-07-18T04:26:59.803589+00:00",
+        "memory_checkpoints": {
+          "after_decode": {
+            "peak_private_bytes": 3169763328,
+            "peak_working_set_bytes": 2120511488,
+            "private_bytes": 2573848576,
+            "working_set_bytes": 1562509312
+          },
+          "after_kl": {
+            "peak_private_bytes": 3169763328,
+            "peak_working_set_bytes": 2120511488,
+            "private_bytes": 2566311936,
+            "working_set_bytes": 1553469440
+          },
+          "after_model_load": {
+            "peak_private_bytes": 2611187712,
+            "peak_working_set_bytes": 1633918976,
+            "private_bytes": 2235219968,
+            "working_set_bytes": 1309573120
+          },
+          "after_perplexity": {
+            "peak_private_bytes": 3061194752,
+            "peak_working_set_bytes": 2015932416,
+            "private_bytes": 3031535616,
+            "working_set_bytes": 2015342592
+          },
+          "before_model_load": {
+            "peak_private_bytes": 1439596544,
+            "peak_working_set_bytes": 653197312,
+            "private_bytes": 1437167616,
+            "working_set_bytes": 644976640
+          }
+        },
+        "parameter_count": 162322944,
+        "peak_private_bytes": 3169763328,
+        "peak_working_set_bytes": 2120511488,
+        "ppl_target_tokens": 288256,
+        "snapshot_path": "C:\\Users\\vardh\\.cache\\huggingface\\hub\\models--EleutherAI--pythia-160m\\snapshots\\50f5173d932e8e61f858120bcb800b97af589f46",
+        "started_at_utc": "2026-07-18T04:21:44.054847+00:00"
+      },
+      "device": "cpu",
+      "metrics": {
+        "kl_divergence": 0.0,
+        "peak_ram_bytes": 3169763328,
+        "perplexity": 36.0969537014598,
+        "tok_per_s": 56.555941490611815
+      },
+      "model_fingerprint": "be4f1b76f12d761ed64774a85b470dbd7ae9f4ee3ebc52edb0f30dad5b2b6277",
+      "probe_sha256": "cfb8649d3dcfcd598ea24683aa62a44e2813e05643fcb709053ba1c1051a2d8e",
+      "protocol_fingerprint": "66c4b715aad0d3b26472cd98e731d532568084baab6225ee41f6ddddc50cf79b",
+      "run_index": 1,
+      "wikitext_sha256": "5de8f13a3b5d36a0943c596951ea9cf285e3a8f100c407782b5e0ff7140bac68"
+    },
+    {
+      "details": {
+        "background_cpu_samples_percent": [
+          2.3
+        ],
+        "cpu_affinity": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10
+        ],
+        "decode_rates_tok_per_s": [
+          56.38854269836326,
+          58.37913568001624,
+          57.62887501986025,
+          55.95810172108908,
+          57.02876587755899,
+          57.42927088952789,
+          57.17791499012863,
+          55.344568799640015,
+          55.58123111709726,
+          55.80183200029867,
+          53.72092702384101
+        ],
+        "elapsed_seconds": 316.5388310999988,
+        "finished_at_utc": "2026-07-18T04:33:21.990035+00:00",
+        "memory_checkpoints": {
+          "after_decode": {
+            "peak_private_bytes": 3195568128,
+            "peak_working_set_bytes": 2108121088,
+            "private_bytes": 2610429952,
+            "working_set_bytes": 1558577152
+          },
+          "after_kl": {
+            "peak_private_bytes": 3195568128,
+            "peak_working_set_bytes": 2108121088,
+            "private_bytes": 2593361920,
+            "working_set_bytes": 1540325376
+          },
+          "after_model_load": {
+            "peak_private_bytes": 2640617472,
+            "peak_working_set_bytes": 1633873920,
+            "private_bytes": 2264649728,
+            "working_set_bytes": 1309515776
+          },
+          "after_perplexity": {
+            "peak_private_bytes": 3106586624,
+            "peak_working_set_bytes": 2011299840,
+            "private_bytes": 3066789888,
+            "working_set_bytes": 2010710016
+          },
+          "before_model_load": {
+            "peak_private_bytes": 1439154176,
+            "peak_working_set_bytes": 653172736,
+            "private_bytes": 1436672000,
+            "working_set_bytes": 644952064
+          }
+        },
+        "parameter_count": 162322944,
+        "peak_private_bytes": 3195568128,
+        "peak_working_set_bytes": 2108121088,
+        "ppl_target_tokens": 288256,
+        "snapshot_path": "C:\\Users\\vardh\\.cache\\huggingface\\hub\\models--EleutherAI--pythia-160m\\snapshots\\50f5173d932e8e61f858120bcb800b97af589f46",
+        "started_at_utc": "2026-07-18T04:28:05.450209+00:00"
+      },
+      "device": "cpu",
+      "metrics": {
+        "kl_divergence": 0.0,
+        "peak_ram_bytes": 3195568128,
+        "perplexity": 36.0969537014598,
+        "tok_per_s": 56.37584709802506
+      },
+      "model_fingerprint": "be4f1b76f12d761ed64774a85b470dbd7ae9f4ee3ebc52edb0f30dad5b2b6277",
+      "probe_sha256": "cfb8649d3dcfcd598ea24683aa62a44e2813e05643fcb709053ba1c1051a2d8e",
+      "protocol_fingerprint": "66c4b715aad0d3b26472cd98e731d532568084baab6225ee41f6ddddc50cf79b",
+      "run_index": 2,
+      "wikitext_sha256": "5de8f13a3b5d36a0943c596951ea9cf285e3a8f100c407782b5e0ff7140bac68"
+    }
+  ],
+  "schema_version": 1,
+  "tier": 0
+}
