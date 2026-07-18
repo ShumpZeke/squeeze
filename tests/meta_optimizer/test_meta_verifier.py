@@ -4,7 +4,7 @@ import pytest
 
 from squeeze.genome import Schedule
 from squeeze.search.tier1 import INT4_128, INT4_256, build_schedule, pythia_weight_layout
-from squeeze.verify.meta_optimizer import validate_active_metrics
+from squeeze.verify.meta_optimizer import validate_active_metrics, validate_replay_metrics
 
 
 def _evaluation(arm: str, fitness: float) -> dict:
@@ -72,3 +72,69 @@ def test_metric_validator_recomputes_fitness_and_strict_comparison() -> None:
             historical_local_llm_fitness=0.9,
             prior_active_random_fitness=(0.95,),
         )
+
+
+def test_replay_validator_recomputes_samples_summaries_and_comparison() -> None:
+    protocol = {
+        "repeats_per_arm": 3,
+        "source_fp16_bytes": 1000,
+        "reference_tok_per_s": 100.0,
+        "size_weight": 1.0,
+        "speed_weight": 0.5,
+        "kl_weight": 2.0,
+    }
+
+    def candidate(arm: str, speeds: tuple[float, ...]) -> dict:
+        samples = []
+        for repeat, speed in enumerate(speeds, start=1):
+            fitness = 1.0 + 0.5 * __import__("math").log2(speed / 100.0) - 0.2
+            samples.append(
+                {
+                    "repeat": repeat,
+                    "artifact_bytes": 500,
+                    "kl_divergence": 0.1,
+                    "tok_per_s": speed,
+                    "fitness": fitness,
+                }
+            )
+        fitness = [sample["fitness"] for sample in samples]
+        return {
+            "arm": arm,
+            "artifact_bytes": 500,
+            "samples": samples,
+            "summary": {
+                "median_fitness": sorted(fitness)[1],
+                "min_fitness": min(fitness),
+                "max_fitness": max(fitness),
+                "median_tok_per_s": sorted(speeds)[1],
+                "min_tok_per_s": min(speeds),
+                "max_tok_per_s": max(speeds),
+                "median_kl_divergence": 0.1,
+            },
+        }
+
+    report = {
+        "protocol": protocol,
+        "candidates": [
+            candidate("learned", (130.0, 140.0, 150.0)),
+            candidate("matched-random", (100.0, 110.0, 120.0)),
+        ],
+    }
+    from squeeze.meta_optimizer.replay import summarize_replay
+
+    report["comparison"] = summarize_replay(
+        learned_fitness=tuple(
+            sample["fitness"] for sample in report["candidates"][0]["samples"]
+        ),
+        matched_random_fitness=tuple(
+            sample["fitness"] for sample in report["candidates"][1]["samples"]
+        ),
+    )
+    report["status"] = report["comparison"]["status"]
+
+    result = validate_replay_metrics(report)
+    assert result["accepted"] is True
+
+    report["candidates"][0]["samples"][0]["fitness"] += 0.01
+    with pytest.raises(ValueError, match="sample fitness"):
+        validate_replay_metrics(report)

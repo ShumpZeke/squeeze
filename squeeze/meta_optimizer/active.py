@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import statistics
 from typing import Any, Sequence
 
 import onnx
@@ -80,6 +81,37 @@ def compare_active_results(
         "strongest_baseline_fitness": strongest_baseline,
         "learned_minus_random": learned_best - random_best,
         "learned_minus_local_llm": learned_best - local_llm,
+    }
+
+
+def summarize_replay(
+    *,
+    learned_fitness: Sequence[float],
+    matched_random_fitness: Sequence[float],
+) -> dict[str, object]:
+    learned = _finite(learned_fitness, name="learned_fitness")
+    matched_random = _finite(
+        matched_random_fitness,
+        name="matched_random_fitness",
+    )
+    learned_median = float(statistics.median(learned))
+    random_median = float(statistics.median(matched_random))
+    wins = sum(left > right for left in learned for right in matched_random)
+    comparisons = len(learned) * len(matched_random)
+    accepted = learned_median > random_median
+    return {
+        "accepted": accepted,
+        "status": (
+            "learned-median-beats-matched-random"
+            if accepted
+            else "no-strict-median-win"
+        ),
+        "learned_median_fitness": learned_median,
+        "matched_random_median_fitness": random_median,
+        "median_margin": learned_median - random_median,
+        "learned_pairwise_win_rate": wins / comparisons,
+        "learned_repeats": len(learned),
+        "matched_random_repeats": len(matched_random),
     }
 
 

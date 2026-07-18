@@ -15,6 +15,7 @@ from squeeze.eval.tier0 import (
     _prepare_tier0_data_cache,
     write_json_atomic,
 )
+from squeeze.meta_optimizer.active import summarize_replay
 from squeeze.search.pipeline import PROJECT_ROOT, _disk_guardrail
 from squeeze.search.tier1_pipeline import (
     _git_commit,
@@ -25,44 +26,6 @@ from squeeze.search.tier1_pipeline import (
     load_tier1_config,
 )
 from squeeze.verify.meta_optimizer import verify_report
-
-
-def _finite(values: Sequence[float], *, name: str) -> tuple[float, ...]:
-    result = tuple(float(value) for value in values)
-    if not result or any(not math.isfinite(value) for value in result):
-        raise ValueError(f"{name} must contain finite values")
-    return result
-
-
-def summarize_replay(
-    *,
-    learned_fitness: Sequence[float],
-    matched_random_fitness: Sequence[float],
-) -> dict[str, object]:
-    learned = _finite(learned_fitness, name="learned_fitness")
-    matched_random = _finite(
-        matched_random_fitness,
-        name="matched_random_fitness",
-    )
-    learned_median = float(statistics.median(learned))
-    random_median = float(statistics.median(matched_random))
-    wins = sum(left > right for left in learned for right in matched_random)
-    comparisons = len(learned) * len(matched_random)
-    accepted = learned_median > random_median
-    return {
-        "accepted": accepted,
-        "status": (
-            "learned-median-beats-matched-random"
-            if accepted
-            else "no-strict-median-win"
-        ),
-        "learned_median_fitness": learned_median,
-        "matched_random_median_fitness": random_median,
-        "median_margin": learned_median - random_median,
-        "learned_pairwise_win_rate": wins / comparisons,
-        "learned_repeats": len(learned),
-        "matched_random_repeats": len(matched_random),
-    }
 
 
 def _receipt(path: Path) -> dict[str, object]:

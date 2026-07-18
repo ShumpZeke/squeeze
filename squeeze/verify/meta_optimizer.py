@@ -4,12 +4,13 @@ import argparse
 import json
 import math
 from pathlib import Path
+import statistics
 import subprocess
 from typing import Mapping, Sequence
 
 from squeeze.baselines.onnx_artifacts import sha256_file
 from squeeze.genome import Schedule
-from squeeze.meta_optimizer.active import compare_active_results
+from squeeze.meta_optimizer.active import compare_active_results, summarize_replay
 from squeeze.meta_optimizer.proposer import CheckpointEnsemble
 from squeeze.search.pipeline import PROJECT_ROOT
 from squeeze.search.tier1_pipeline import load_tier1_config
@@ -107,6 +108,118 @@ def validate_active_metrics(
             raise ValueError(f"active comparison field does not recompute: {name}")
     if report.get("status") != computed["status"]:
         raise ValueError("active status does not match comparison")
+    return computed
+
+
+def validate_replay_metrics(report: Mapping[str, object]) -> dict[str, object]:
+    protocol = report.get("protocol")
+    candidates = report.get("candidates")
+    if not isinstance(protocol, Mapping) or not isinstance(candidates, list):
+        raise ValueError("replay report is missing protocol or candidates")
+    repeats = int(protocol.get("repeats_per_arm", 0))
+    if repeats < 3 or repeats % 2 == 0:
+        raise ValueError("replay repeats must be an odd integer of at least 3")
+    source_bytes = int(protocol.get("source_fp16_bytes", 0))
+    reference_speed = float(protocol.get("reference_tok_per_s", 0.0))
+    weights = {
+        "size": float(protocol.get("size_weight", math.nan)),
+        "speed": float(protocol.get("speed_weight", math.nan)),
+        "kl": float(protocol.get("kl_weight", math.nan)),
+    }
+    if source_bytes <= 0 or reference_speed <= 0 or any(
+        not math.isfinite(value) for value in weights.values()
+    ):
+        raise ValueError("replay protocol values are invalid")
+
+    by_arm: dict[str, list[float]] = {}
+    expected_arms = {"learned", "matched-random"}
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            raise ValueError("replay candidate is not an object")
+        arm = str(candidate.get("arm") or "")
+        if arm not in expected_arms or arm in by_arm:
+            raise ValueError("replay candidates must contain one candidate per arm")
+        artifact_bytes = int(candidate.get("artifact_bytes", 0))
+        samples = candidate.get("samples")
+        summary = candidate.get("summary")
+        if artifact_bytes <= 0 or not isinstance(samples, list) or not isinstance(summary, Mapping):
+            raise ValueError("replay candidate fields are invalid")
+        if len(samples) != repeats:
+            raise ValueError("replay sample count does not match protocol")
+
+        fitness_values: list[float] = []
+        speed_values: list[float] = []
+        kl_values: list[float] = []
+        seen_repeats: set[int] = set()
+        for sample in samples:
+            if not isinstance(sample, Mapping):
+                raise ValueError("replay sample is not an object")
+            repeat = int(sample.get("repeat", 0))
+            values = {
+                name: float(sample.get(name, math.nan))
+                for name in (
+                    "artifact_bytes",
+                    "kl_divergence",
+                    "tok_per_s",
+                    "fitness",
+                )
+            }
+            if repeat < 1 or repeat > repeats or repeat in seen_repeats:
+                raise ValueError("replay sample repeat index is invalid")
+            seen_repeats.add(repeat)
+            if any(not math.isfinite(value) for value in values.values()):
+                raise ValueError("replay sample contains a non-finite metric")
+            if (
+                int(values["artifact_bytes"]) != artifact_bytes
+                or values["kl_divergence"] < 0
+                or values["tok_per_s"] <= 0
+            ):
+                raise ValueError("replay sample is outside its metric domain")
+            expected_fitness = (
+                weights["size"] * math.log2(source_bytes / artifact_bytes)
+                + weights["speed"] * math.log2(values["tok_per_s"] / reference_speed)
+                - weights["kl"] * values["kl_divergence"]
+            )
+            if not _close(values["fitness"], expected_fitness):
+                raise ValueError("replay sample fitness does not recompute")
+            fitness_values.append(values["fitness"])
+            speed_values.append(values["tok_per_s"])
+            kl_values.append(values["kl_divergence"])
+
+        expected_summary = {
+            "median_fitness": float(statistics.median(fitness_values)),
+            "min_fitness": min(fitness_values),
+            "max_fitness": max(fitness_values),
+            "median_tok_per_s": float(statistics.median(speed_values)),
+            "min_tok_per_s": min(speed_values),
+            "max_tok_per_s": max(speed_values),
+            "median_kl_divergence": float(statistics.median(kl_values)),
+        }
+        if set(summary) != set(expected_summary):
+            raise ValueError("replay summary fields differ from verifier contract")
+        for name, expected in expected_summary.items():
+            if not _close(float(summary[name]), expected):
+                raise ValueError(f"replay summary does not recompute: {name}")
+        by_arm[arm] = fitness_values
+
+    if set(by_arm) != expected_arms:
+        raise ValueError("replay report does not contain both comparison arms")
+    computed = summarize_replay(
+        learned_fitness=by_arm["learned"],
+        matched_random_fitness=by_arm["matched-random"],
+    )
+    recorded = report.get("comparison")
+    if not isinstance(recorded, Mapping) or set(recorded) != set(computed):
+        raise ValueError("replay comparison fields differ from verifier contract")
+    for name, expected in computed.items():
+        actual = recorded[name]
+        if isinstance(expected, float):
+            if not _close(float(actual), expected):
+                raise ValueError(f"replay comparison does not recompute: {name}")
+        elif actual != expected:
+            raise ValueError(f"replay comparison does not recompute: {name}")
+    if report.get("status") != computed["status"]:
+        raise ValueError("replay status does not match comparison")
     return computed
 
 
@@ -229,11 +342,66 @@ def verify_report(report_path: Path) -> dict[str, object]:
     }
 
 
+def verify_replay_report(report_path: Path) -> dict[str, object]:
+    report_path = Path(report_path).resolve()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if report.get("schema_version") != 1:
+        raise ValueError("replay report schema_version must be 1")
+    if report.get("milestone") != "M6L-learned-active-replay":
+        raise ValueError("replay report milestone is invalid")
+    provenance = report.get("provenance")
+    if not isinstance(provenance, Mapping):
+        raise ValueError("replay provenance is missing")
+    active_path = _verify_receipt(provenance["active_report"])
+    _verify_receipt(provenance["config"])
+    _verify_receipt(provenance["source_report"])
+    commit = str(provenance.get("git_commit") or "")
+    commit_check = subprocess.run(
+        ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+    )
+    if commit_check.returncode:
+        raise ValueError("replay provenance commit does not exist")
+
+    immutable_path = _verify_receipt(report["immutable_snapshot"])
+    immutable = json.loads(immutable_path.read_text(encoding="utf-8"))
+    mutable_payload = {key: value for key, value in report.items() if key != "immutable_snapshot"}
+    if immutable != mutable_payload:
+        raise ValueError("replay immutable snapshot differs from report payload")
+
+    active_verification = verify_report(active_path)
+    if report.get("active_verification") != active_verification:
+        raise ValueError("replay active verification receipt does not recompute")
+    active_report = json.loads(active_path.read_text(encoding="utf-8"))
+    if report.get("evaluator_identity") != active_report.get("evaluator_identity"):
+        raise ValueError("replay evaluator identity differs from active report")
+    for candidate in report.get("candidates", []):
+        _verify_receipt(candidate["model"])
+    comparison = validate_replay_metrics(report)
+    sample_count = sum(len(candidate["samples"]) for candidate in report["candidates"])
+    return {
+        "evidence_valid": True,
+        "accepted": comparison["accepted"],
+        "status": comparison["status"],
+        "report_sha256": sha256_file(report_path),
+        "immutable_sha256": sha256_file(immutable_path),
+        "candidates_verified": len(report["candidates"]),
+        "samples_verified": sample_count,
+        "comparison": comparison,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify learned meta-optimizer evidence")
     parser.add_argument("report", type=Path)
     args = parser.parse_args()
-    result = verify_report(args.report)
+    payload = json.loads(args.report.read_text(encoding="utf-8"))
+    result = (
+        verify_replay_report(args.report)
+        if payload.get("milestone") == "M6L-learned-active-replay"
+        else verify_report(args.report)
+    )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["accepted"] else 2
 
