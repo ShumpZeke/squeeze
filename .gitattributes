@@ -1,3 +1,4 @@
 PROMPT.md binary
+reports/baselines*.json -text
 *.ps1 text eol=crlf
 *.py text eol=lf

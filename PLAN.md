@@ -55,7 +55,7 @@ py -3.12 scripts/validate_adrs.py
 
 ## M3 - Tier 0 reproducible evaluator
 
-Status: complete
+Status: complete (independently validated 2026-07-17)
 
 Acceptance criteria:
 
@@ -75,7 +75,7 @@ Validation:
 
 ## M4 - Permanent manual baselines
 
-Status: in progress
+Status: complete (independently validated 2026-07-18)
 
 Acceptance criteria:
 
@@ -86,13 +86,14 @@ Acceptance criteria:
 Validation:
 
 ```powershell
-py -3.12 -m pytest tests/baselines -x
-py -3.12 -m squeeze.baselines --model EleutherAI/pythia-160m --device cpu --output reports/baselines.json
+& .\.venv\Scripts\python.exe -m pytest tests/baselines -x
+& .\.venv\Scripts\python.exe -m squeeze.baselines --model EleutherAI/pythia-160m --device cpu --output reports/baselines.json
+& .\.venv\Scripts\python.exe -m squeeze.verify.baselines reports/baselines.json
 ```
 
 ## M5 - One-block genome and evaluator glue
 
-Status: pending
+Status: in progress
 
 Acceptance criteria:
 
@@ -103,8 +104,8 @@ Acceptance criteria:
 Validation:
 
 ```powershell
-py -3.12 -m pytest tests/genome tests/search/test_one_block.py -x
-py -3.12 -m squeeze.search --config configs/one-block-pythia-160m.toml
+& .\.venv\Scripts\python.exe -m pytest tests/genome tests/search/test_one_block.py -x
+& .\.venv\Scripts\python.exe -m squeeze.search --config configs/one-block-pythia-160m.toml
 ```
 
 ## M6 - Tier 1 whole-model search
