@@ -92,18 +92,29 @@ def _perplexity(value: object, label: str) -> dict[str, Any]:
         raise ValueError(f"Tier 1 joint {label} KL is negative")
     expected_ratio = ppl / reference
     # llama-perplexity prints ratio to six decimals and dPPL to four decimals.
+    # Propagate the half-unit rounding error of both displayed PPL operands;
+    # catastrophic models magnify reference rounding by their large ratio.
+    ppl_half_ulp = 5e-7
+    reference_half_ulp = 5e-7
+    ratio_tolerance = (
+        ppl_half_ulp / (reference - reference_half_ulp)
+        + ppl
+        * reference_half_ulp
+        / (reference * (reference - reference_half_ulp))
+        + 5e-7
+    )
     # The raw PPL pair remains authoritative for fitness recomputation.
     _display_close(
         metrics.get("perplexity_ratio"),
         expected_ratio,
         f"{label} PPL ratio",
-        absolute_tolerance=5e-7,
+        absolute_tolerance=ratio_tolerance,
     )
     _display_close(
         metrics.get("perplexity_degradation_percent"),
         (expected_ratio - 1.0) * 100.0,
         f"{label} PPL degradation",
-        absolute_tolerance=5e-5,
+        absolute_tolerance=ratio_tolerance * 100.0 + 5e-5,
     )
     return metrics
 
@@ -163,6 +174,11 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
         raise ValueError("Tier 1 joint evaluation identity does not recompute")
     if not isinstance(provenance.get("git_commit"), str) or not provenance["git_commit"]:
         raise ValueError("Tier 1 joint Git commit is missing")
+    measurement_commit = provenance.get("measurement_git_commit")
+    if not isinstance(measurement_commit, str) or re.fullmatch(
+        r"[0-9a-f]{40}", measurement_commit
+    ) is None:
+        raise ValueError("Tier 1 joint measurement Git commit is invalid")
     if provenance.get("config_snapshot") != components.get("config"):
         raise ValueError("Tier 1 joint config snapshot is absent from evaluator identity")
 
@@ -233,6 +249,7 @@ def validate_tier1_joint_report(report: dict[str, Any]) -> None:
 
     expected_components = {
         "config": provenance["config_snapshot"],
+        "measurement_git_commit": measurement_commit,
         "source_fp16": source,
         "probe": probe,
         "base_logits": base_logits,

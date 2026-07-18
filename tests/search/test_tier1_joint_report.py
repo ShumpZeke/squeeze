@@ -6,6 +6,7 @@ import pytest
 from squeeze.baselines.manifest import canonical_json_bytes
 from squeeze.search.tier1_gguf import compute_candidate_fitness
 from squeeze.search.tier1_joint import build_joint_schedules
+from squeeze.search.tier1_joint_report import _perplexity as validate_perplexity
 from squeeze.search.tier1_joint_report import validate_tier1_joint_report
 
 
@@ -166,6 +167,7 @@ def _report() -> dict:
         )
     identity_components = {
         "config": {},
+        "measurement_git_commit": "1" * 40,
         "source_fp16": source,
         "probe": probe,
         "base_logits": logits,
@@ -198,6 +200,7 @@ def _report() -> dict:
                 canonical_json_bytes(identity_components)
             ).hexdigest(),
             "git_commit": "commit",
+            "measurement_git_commit": "1" * 40,
             "seed": 20260718,
         },
         "toolchain": {"release": "b10066", "commit": "commit", "receipts": toolchain},
@@ -255,6 +258,30 @@ def test_joint_report_accepts_llama_cpp_display_rounding() -> None:
     ).hexdigest()
 
     validate_tier1_joint_report(report)
+
+
+@pytest.mark.parametrize(
+    ("ppl", "ratio", "degradation"),
+    [
+        (117_793.548417, 1_299.631570, 129_863.1570),
+        (164_575.099854, 1_815.778524, 181_477.8524),
+    ],
+)
+def test_joint_report_propagates_rounding_for_catastrophic_models(
+    ppl: float,
+    ratio: float,
+    degradation: float,
+) -> None:
+    validate_perplexity(
+        {
+            "perplexity": ppl,
+            "reference_perplexity": 90.636109,
+            "perplexity_ratio": ratio,
+            "perplexity_degradation_percent": degradation,
+            "kl_divergence": 1.0,
+        },
+        "catastrophic regression",
+    )
 
 
 def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:

@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import subprocess
 import tempfile
 from typing import Any
 
@@ -112,6 +113,19 @@ def verify_tier1_joint(
     config = load_gguf_config(config_path)
     if report["provenance"]["config_snapshot"] != config.snapshot():
         raise ValueError("Tier 1 joint verifier config snapshot does not match the report")
+    measurement_commit = report["provenance"]["measurement_git_commit"]
+    if subprocess.run(
+        ["git", "cat-file", "-e", f"{measurement_commit}^{{commit}}"],
+        cwd=PROJECT_ROOT,
+        check=False,
+    ).returncode != 0:
+        raise ValueError("Tier 1 joint verifier measurement commit is unavailable")
+    if subprocess.run(
+        ["git", "merge-base", "--is-ancestor", measurement_commit, "HEAD"],
+        cwd=PROJECT_ROOT,
+        check=False,
+    ).returncode != 0:
+        raise ValueError("Tier 1 joint verifier measurement commit is not an ancestor")
 
     checked: list[str] = []
     for label, receipt in (

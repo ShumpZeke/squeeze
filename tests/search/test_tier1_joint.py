@@ -1,8 +1,11 @@
+import subprocess
+
 import pytest
 
 from squeeze.search.tier1_joint import GGUFJointSchedule, build_joint_schedules
 from squeeze.search.tier1_joint_pipeline import (
     _load_measurement_cache,
+    _resolve_measurement_commit,
     _write_measurement_cache,
 )
 
@@ -45,3 +48,11 @@ def test_joint_measurement_cache_is_atomic_and_identity_bound(tmp_path) -> None:
 
     path.write_text(path.read_text(encoding="utf-8").replace("42.0", "99.0"), encoding="utf-8")
     assert _load_measurement_cache(path, identity_components=identity) is None
+
+
+def test_joint_measurement_resume_commit_must_exist_and_be_ancestor() -> None:
+    current = _resolve_measurement_commit(None)
+
+    assert _resolve_measurement_commit(current[:12]) == current
+    with pytest.raises(subprocess.CalledProcessError):
+        _resolve_measurement_commit("0" * 40)

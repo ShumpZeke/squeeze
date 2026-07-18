@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from typing import Any
 
@@ -98,6 +99,28 @@ def _artifact_matches(receipt: object) -> bool:
         )
     except (KeyError, OSError, TypeError, ValueError):
         return False
+
+
+def _resolve_measurement_commit(requested: str | None) -> str:
+    current = _git_commit()
+    if requested is None:
+        return current
+    completed = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{requested}^{{commit}}"],
+        cwd=PROJECT_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    resolved = completed.stdout.strip()
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", resolved, current],
+        cwd=PROJECT_ROOT,
+        check=False,
+    )
+    if ancestor.returncode != 0:
+        raise ValueError("measurement resume commit must be an ancestor of HEAD")
+    return resolved
 
 
 def _generate_imatrix(config: GGUFConfig, destination: Path) -> dict[str, Any]:
@@ -356,7 +379,11 @@ def _load_per_layer_report(config: GGUFConfig, config_path: Path) -> dict[str, A
     return report
 
 
-def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
+def run_tier1_joint(
+    *,
+    config_path: Path,
+    resume_measurement_commit: str | None = None,
+) -> dict[str, Any]:
     config_path = config_path.resolve()
     config = load_gguf_config(config_path)
     _require_reproducible_git_state()
@@ -407,9 +434,9 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
     }
     comparators = per_layer["same_runtime_uniform4"]["comparators"]
     reference_decode = per_layer["reference"]["fp16_decode"]
-    implementation_commit = _git_commit()
+    measurement_commit = _resolve_measurement_commit(resume_measurement_commit)
     measurement_dependencies = {
-        "git_commit": implementation_commit,
+        "git_commit": measurement_commit,
         "config": config.snapshot(),
         "source_fp16": receipts["source"],
         "probe": receipts["probe"],
@@ -627,6 +654,7 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
     }
     identity_components = {
         "config": config.snapshot(),
+        "measurement_git_commit": measurement_commit,
         "source_fp16": receipts["source"],
         "probe": receipts["probe"],
         "base_logits": receipts["base_logits"],
@@ -655,6 +683,7 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
                 canonical_json_bytes(identity_components)
             ).hexdigest(),
             "git_commit": _git_commit(),
+            "measurement_git_commit": measurement_commit,
             "seed": config.seed,
         },
         "toolchain": {
@@ -720,12 +749,19 @@ def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the SQUEEZE Tier 1 joint kill test")
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--resume-measurement-commit",
+        help="reuse complete identity-bound measurement caches from an ancestor commit",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    report = run_tier1_joint(config_path=args.config)
+    report = run_tier1_joint(
+        config_path=args.config,
+        resume_measurement_commit=args.resume_measurement_commit,
+    )
     print(
         json.dumps(
             {
