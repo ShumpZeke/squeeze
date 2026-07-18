@@ -1,0 +1,305 @@
+from copy import deepcopy
+import hashlib
+
+import pytest
+
+from squeeze.baselines.manifest import canonical_json_bytes
+from squeeze.search.tier1_gguf import compute_candidate_fitness
+from squeeze.search.tier1_joint import build_joint_schedules
+from squeeze.search.tier1_joint_report import validate_tier1_joint_report
+
+
+def _sha(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _receipt(path: str, size: int) -> dict:
+    return {"path": path, "bytes": size, "sha256": _sha(path)}
+
+
+def _load_guard() -> dict:
+    return {
+        "accepted": True,
+        "max_background_cpu_percent": 10.0,
+        "samples_required": 3,
+        "sample_interval_seconds": 1.0,
+        "wait_timeout_seconds": 120.0,
+        "observed_samples_percent": [3.0, 2.0, 1.0],
+        "accepted_window_percent": [3.0, 2.0, 1.0],
+        "waited_seconds": 3.0,
+        "cooldown_seconds": 30.0,
+    }
+
+
+def _decode(speed: float) -> dict:
+    return {
+        "decode_tok_per_s": speed,
+        "decode_tokens": 128,
+        "peak_process_tree_ram_bytes": 500_000_000,
+        "elapsed_seconds": 2.0,
+        "stdout_sha256": _sha(f"stdout-{speed}"),
+        "stderr_sha256": _sha(f"stderr-{speed}"),
+        "load_guard": _load_guard(),
+        "cpu_affinity": [0, 2, 4, 6, 8, 10],
+        "priority_class": "high",
+    }
+
+
+def _perplexity(*, ppl: float, kl: float) -> dict:
+    reference = 100.0
+    return {
+        "perplexity": ppl,
+        "reference_perplexity": reference,
+        "perplexity_ratio": ppl / reference,
+        "perplexity_degradation_percent": (ppl / reference - 1.0) * 100.0,
+        "kl_divergence": kl,
+        "maximum_kl_divergence": kl * 2.0,
+        "same_top_probability_percent": 90.0,
+        "peak_process_tree_ram_bytes": 400_000_000,
+        "elapsed_seconds": 4.0,
+        "stdout_sha256": _sha(f"ppl-out-{ppl}-{kl}"),
+        "stderr_sha256": _sha(f"ppl-err-{ppl}-{kl}"),
+    }
+
+
+def _runtime(speed: float) -> dict:
+    return {
+        "accepted": True,
+        "engine": "llama.cpp",
+        "release": "b10066",
+        "decode": _decode(speed),
+        "peak_process_tree_ram_bytes": 500_000_000,
+    }
+
+
+def _report() -> dict:
+    source = _receipt("artifacts/source-f16.gguf", 326_665_632)
+    probe = _receipt("artifacts/probe.txt", 1_000)
+    logits = _receipt("artifacts/logits.bin", 10_000)
+    per_layer_report = _receipt("reports/tier1-gguf.json", 20_000)
+    structural = _receipt("reports/tier1-structure.json", 10_000)
+    toolchain = {
+        name: _receipt(f"tools/{name}.exe", 1_000)
+        for name in ("binary_archive", "source_archive", "quantizer", "perplexity", "bench", "imatrix")
+    }
+    comparators = [
+        {
+            "variant_id": variant,
+            "artifact": _receipt(f"artifacts/{variant}.gguf", size),
+            "quantization": {"quant_type": variant, "manual_override_count": 0},
+            "perplexity": _perplexity(ppl=ppl, kl=kl),
+            "runtime": _runtime(speed),
+        }
+        for variant, size, ppl, kl, speed in (
+            ("Q4_0", 150_000_000, 150.0, 0.20, 330.0),
+            ("Q4_K_M", 160_000_000, 130.0, 0.10, 300.0),
+        )
+    ]
+    imatrix = _receipt("artifacts/imatrix.gguf", 50_000)
+    dynamic = {
+        "method": "llama.cpp-imatrix-calibrated-Q4_K_M",
+        "calibration_protocol": {
+            "probe_sha256": probe["sha256"],
+            "chunks": 16,
+            "context_tokens": 512,
+            "process_output": True,
+        },
+        "imatrix": imatrix,
+        "artifact": _receipt("artifacts/dynamic-q4km.gguf", 145_000_000),
+        "quantization": {
+            "quant_type": "Q4_K_M",
+            "imatrix_sha256": imatrix["sha256"],
+            "manual_override_count": 0,
+        },
+        "perplexity": _perplexity(ppl=108.0, kl=0.06),
+        "runtime": _runtime(290.0),
+    }
+    candidates = []
+    for index, schedule in enumerate(build_joint_schedules(block_count=12)):
+        artifact = _receipt(
+            f"artifacts/joint/{schedule.fingerprint()}/model.gguf",
+            140_000_000 - index,
+        )
+        perplexity = _perplexity(ppl=105.0, kl=0.05)
+        runtime = _runtime(300.0)
+        fitness = compute_candidate_fitness(
+            source_bytes=source["bytes"],
+            artifact_bytes=artifact["bytes"],
+            candidate_tok_per_s=runtime["decode"]["decode_tok_per_s"],
+            reference_tok_per_s=250.0,
+            kl_divergence=perplexity["kl_divergence"],
+            candidate_perplexity=perplexity["perplexity"],
+            reference_perplexity=perplexity["reference_perplexity"],
+            peak_ram_bytes=runtime["peak_process_tree_ram_bytes"],
+            max_peak_ram_bytes=8_589_934_592,
+            runtime_valid=True,
+        )
+        candidates.append(
+            {
+                "schedule": schedule.canonical_dict(),
+                "schedule_fingerprint": schedule.fingerprint(),
+                "artifact": artifact,
+                "prune_transform": {
+                    "source_block_count": 12,
+                    "output_block_count": 11,
+                    "dropped_block": schedule.dropped_block,
+                    "dropped_tensor_count": 12,
+                    "retained_tensor_count": 136,
+                    "bytes": 312_469_248,
+                    "sha256": _sha(f"pruned-{schedule.dropped_block}"),
+                },
+                "quantization": {
+                    "base_quant": "Q4_K_M",
+                    "output_quant": "q6_k",
+                    "protected_quant": "q8_0",
+                    "manual_override_count": 4,
+                    "protected_block_marker": f"blk.{schedule.remapped_protected_block}.",
+                    "stdout_sha256": _sha(f"quant-out-{index}"),
+                    "stderr_sha256": _sha(f"quant-err-{index}"),
+                },
+                "perplexity": perplexity,
+                "runtime": runtime,
+                "full_fitness": fitness,
+                "dominates_same_runtime_uniform4": ["Q4_0", "Q4_K_M"],
+                "matches_or_beats_dynamic_baseline": True,
+            }
+        )
+    identity_components = {
+        "config": {},
+        "source_fp16": source,
+        "probe": probe,
+        "base_logits": logits,
+        "per_layer_report": per_layer_report,
+        "structural_search_report": structural,
+        "toolchain_receipts": toolchain,
+        "same_runtime_uniform4": comparators,
+        "dynamic_baseline": dynamic,
+    }
+    eligible = sorted(item["schedule_fingerprint"] for item in candidates)
+    champion = max(
+        candidates,
+        key=lambda item: (item["full_fitness"]["fitness"], item["schedule_fingerprint"]),
+    )
+    return {
+        "schema_version": 1,
+        "milestone": "M6-tier1-joint-kill-test",
+        "status": "accepted",
+        "model": {
+            "id": "EleutherAI/pythia-160m",
+            "revision": "revision",
+            "source_block_count": 12,
+            "candidate_block_count": 11,
+            "target_runtime": "llama.cpp-cpu",
+        },
+        "provenance": {
+            "config_snapshot": {},
+            "evaluation_identity_components": identity_components,
+            "evaluation_identity": hashlib.sha256(
+                canonical_json_bytes(identity_components)
+            ).hexdigest(),
+            "git_commit": "commit",
+            "seed": 20260718,
+        },
+        "toolchain": {"release": "b10066", "commit": "commit", "receipts": toolchain},
+        "reference": {
+            "source_fp16": source,
+            "probe": probe,
+            "base_logits": logits,
+            "per_layer_report": per_layer_report,
+            "structural_search_report": structural,
+            "fp16_decode": _decode(250.0),
+        },
+        "same_runtime_uniform4": comparators,
+        "dynamic_baseline": dynamic,
+        "search": {
+            "method": "exhaustive-physical-drop-plus-protected-precision",
+            "candidate_count": 12,
+            "source_block_count": 12,
+            "candidate_block_count": 11,
+            "drop_choices": list(range(12)),
+        },
+        "candidates": candidates,
+        "champion": deepcopy(champion),
+        "acceptance": {
+            "eligible_candidate_fingerprints": eligible,
+            "research_value_candidate_fingerprints": eligible,
+            "perplexity_hard_gate_percent": 10.0,
+            "peak_ram_budget_bytes": 8_589_934_592,
+            "uniform_frontier_status": "passed",
+            "dynamic_baseline_status": "passed",
+            "highest_risk_assumption_status": "supported",
+            "failure_reason": None,
+        },
+    }
+
+
+def test_joint_report_recomputes_uniform_and_dynamic_acceptance() -> None:
+    validate_tier1_joint_report(_report())
+
+
+def test_joint_report_preserves_a_real_gate_failure_without_champion() -> None:
+    report = _report()
+    for comparator in report["same_runtime_uniform4"]:
+        comparator["artifact"]["bytes"] = 100
+    for candidate in report["candidates"]:
+        candidate["dominates_same_runtime_uniform4"] = []
+    report["status"] = "gate-failed"
+    report["champion"] = None
+    report["acceptance"].update(
+        {
+            "eligible_candidate_fingerprints": [],
+            "research_value_candidate_fingerprints": [],
+            "uniform_frontier_status": "failed",
+            "dynamic_baseline_status": "failed",
+            "highest_risk_assumption_status": "failed",
+            "failure_reason": "no hard-gate-valid joint candidate dominated a uniform-4 comparator",
+        }
+    )
+    components = report["provenance"]["evaluation_identity_components"]
+    components["same_runtime_uniform4"] = report["same_runtime_uniform4"]
+    report["provenance"]["evaluation_identity"] = hashlib.sha256(
+        canonical_json_bytes(components)
+    ).hexdigest()
+
+    validate_tier1_joint_report(report)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (
+            lambda report: report["candidates"][0]["prune_transform"].update(
+                {"output_block_count": 12}
+            ),
+            "physical prune receipt",
+        ),
+        (
+            lambda report: report["candidates"][0].update(
+                {"matches_or_beats_dynamic_baseline": False}
+            ),
+            "dynamic-baseline claim",
+        ),
+        (
+            lambda report: report["candidates"][0]["runtime"]["decode"].update(
+                {"priority_class": "default"}
+            ),
+            "process priority",
+        ),
+        (
+            lambda report: report["provenance"]["evaluation_identity_components"].pop(
+                "structural_search_report"
+            ),
+            "structural search report is absent from evaluator identity",
+        ),
+    ],
+)
+def test_joint_report_fails_closed_on_semantic_corruption(mutate, message: str) -> None:
+    report = _report()
+    mutate(report)
+    if "absent from evaluator identity" in message:
+        report["provenance"]["evaluation_identity"] = hashlib.sha256(
+            canonical_json_bytes(report["provenance"]["evaluation_identity_components"])
+        ).hexdigest()
+
+    with pytest.raises(ValueError, match=message):
+        validate_tier1_joint_report(report)

@@ -47,6 +47,9 @@ class GGUFConfig:
     base_logits_path: Path
     candidate_root: Path
     uniform_root: Path
+    joint_root: Path
+    joint_output_path: Path
+    imatrix_path: Path
     output_path: Path
     baseline_report_path: Path
     structural_report_path: Path
@@ -58,6 +61,7 @@ class GGUFConfig:
     quantizer_path: Path
     perplexity_path: Path
     bench_path: Path
+    imatrix_tool_path: Path
     model_id: str
     model_revision: str
     block_count: int
@@ -119,6 +123,9 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         base_logits_path=_inside_project(artifacts["base_logits"]),
         candidate_root=_inside_project(artifacts["candidate_root"]),
         uniform_root=_inside_project(artifacts["uniform_root"]),
+        joint_root=_inside_project(artifacts["joint_root"]),
+        joint_output_path=_inside_project(artifacts["joint_output"]),
+        imatrix_path=_inside_project(artifacts["imatrix"]),
         output_path=_inside_project(artifacts["output"]),
         baseline_report_path=_inside_project(artifacts["committed_baseline_report"]),
         structural_report_path=_inside_project(artifacts["structural_search_report"]),
@@ -130,6 +137,7 @@ def load_gguf_config(path: Path) -> GGUFConfig:
         quantizer_path=_inside_project(toolchain["quantizer"]),
         perplexity_path=_inside_project(toolchain["perplexity"]),
         bench_path=_inside_project(toolchain["bench"]),
+        imatrix_tool_path=_inside_project(toolchain["imatrix"]),
         model_id=str(model["id"]),
         model_revision=str(model["revision"]),
         block_count=int(model["block_count"]),

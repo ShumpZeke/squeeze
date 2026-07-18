@@ -12,6 +12,9 @@ probe_text = "artifacts/search/tier1-gguf/reference/fitness-probe.txt"
 base_logits = "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin"
 candidate_root = "artifacts/search/tier1-gguf/candidates"
 uniform_root = "artifacts/search/tier1-gguf/uniform"
+joint_root = "artifacts/search/tier1-joint"
+joint_output = "reports/tier1-joint.json"
+imatrix = "artifacts/search/tier1-joint/reference/fitness-imatrix.gguf"
 output = "reports/tier1-gguf.json"
 committed_baseline_report = "reports/baselines.json"
 structural_search_report = "reports/tier1-structure.json"
@@ -27,6 +30,7 @@ source_archive_sha256 = "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9
 quantizer = "tools/llama.cpp/b10066/bin/llama-quantize.exe"
 perplexity = "tools/llama.cpp/b10066/bin/llama-perplexity.exe"
 bench = "tools/llama.cpp/b10066/bin/llama-bench.exe"
+imatrix = "tools/llama.cpp/b10066/bin/llama-imatrix.exe"
 
 [measurement]
 threads = 6

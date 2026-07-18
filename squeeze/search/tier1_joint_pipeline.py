@@ -1,0 +1,627 @@
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import gc
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+from typing import Any
+
+from squeeze.baselines.manifest import canonical_json_bytes, write_content_addressed_json
+from squeeze.baselines.onnx_artifacts import sha256_file
+from squeeze.eval.tier0 import write_json_atomic
+from squeeze.search.gguf_prune import _load_gguf, write_pruned_fp16_gguf
+from squeeze.search.tier1_gguf import compute_candidate_fitness
+from squeeze.search.tier1_gguf_pipeline import (
+    GGUFConfig,
+    PROJECT_ROOT,
+    _bench,
+    _disk_snapshot,
+    _git_commit,
+    _perplexity,
+    _receipt,
+    _require_reproducible_git_state,
+    _require_sha,
+    load_gguf_config,
+    run_monitored,
+)
+from squeeze.search.tier1_joint import build_joint_schedules, GGUFJointSchedule
+from squeeze.search.tier1_joint_report import validate_tier1_joint_report
+
+
+def _temporary_gguf(destination: Path, label: str) -> Path:
+    return destination.parent / f".{destination.stem}.{label}.{os.getpid()}.tmp.gguf"
+
+
+def _generate_imatrix(config: GGUFConfig, destination: Path) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temporary_gguf(destination, "imatrix")
+    temporary.unlink(missing_ok=True)
+    command = [
+        str(config.imatrix_tool_path),
+        "-m",
+        str(config.source_path),
+        "-f",
+        str(config.probe_path),
+        "-o",
+        str(temporary),
+        "--output-format",
+        "gguf",
+        "-t",
+        str(config.threads),
+        "-c",
+        str(config.context_tokens),
+        "-b",
+        str(config.context_tokens),
+        "-ub",
+        str(config.context_tokens),
+        "--chunks",
+        str(config.chunks),
+        "--process-output",
+        "--no-ppl",
+    ]
+    try:
+        result = run_monitored(command, cpu_threads=config.threads)
+        if not temporary.is_file() or temporary.stat().st_size <= 0:
+            raise RuntimeError("llama-imatrix did not create an importance matrix")
+        reader = _load_gguf().GGUFReader(temporary)
+        general_type = reader.get_field("general.type")
+        chunk_count = reader.get_field("imatrix.chunk_count")
+        chunk_size = reader.get_field("imatrix.chunk_size")
+        names = {tensor.name for tensor in reader.tensors}
+        valid_metadata = (
+            general_type is not None
+            and general_type.contents() == "imatrix"
+            and chunk_count is not None
+            and int(chunk_count.contents()) == config.chunks
+            and chunk_size is not None
+            and int(chunk_size.contents()) == config.context_tokens
+            and "output.weight.in_sum2" in names
+            and "output.weight.counts" in names
+        )
+        entry_count = len(reader.tensors) // 2
+        del reader, general_type, chunk_count, chunk_size, names
+        gc.collect()
+        if (
+            not valid_metadata
+        ):
+            raise RuntimeError("llama-imatrix output metadata does not match the fixed protocol")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {
+        "chunks": config.chunks,
+        "context_tokens": config.context_tokens,
+        "process_output": True,
+        "output_format": "gguf",
+        "entry_count": entry_count,
+        "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
+        "stderr_sha256": hashlib.sha256(result["stderr"].encode("utf-8")).hexdigest(),
+        "elapsed_seconds": result["elapsed_seconds"],
+    }
+
+
+def _quantize_imatrix(
+    config: GGUFConfig,
+    *,
+    source: Path,
+    imatrix: Path,
+    destination: Path,
+) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temporary_gguf(destination, "dynamic")
+    temporary.unlink(missing_ok=True)
+    command = [
+        str(config.quantizer_path),
+        "--imatrix",
+        str(imatrix),
+        str(source),
+        str(temporary),
+        "Q4_K_M",
+        str(config.threads),
+    ]
+    try:
+        result = run_monitored(command)
+        combined = result["stdout"] + "\n" + result["stderr"]
+        if "importance matrix" not in combined.lower():
+            raise RuntimeError("llama-quantize did not report using the importance matrix")
+        if "applying manual override" in combined:
+            raise RuntimeError("dynamic Q4_K_M unexpectedly applied a tensor override")
+        if not temporary.is_file() or temporary.stat().st_size <= 0:
+            raise RuntimeError("dynamic Q4_K_M quantization did not create an artifact")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {
+        "quant_type": "Q4_K_M",
+        "imatrix_sha256": sha256_file(imatrix),
+        "manual_override_count": 0,
+        "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
+        "stderr_sha256": hashlib.sha256(result["stderr"].encode("utf-8")).hexdigest(),
+        "elapsed_seconds": result["elapsed_seconds"],
+    }
+
+
+def _quantize_joint(
+    config: GGUFConfig,
+    *,
+    schedule: GGUFJointSchedule,
+    source: Path,
+    destination: Path,
+) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temporary_gguf(destination, "joint")
+    temporary.unlink(missing_ok=True)
+    arguments = schedule.quantize_arguments()
+    command = [
+        str(config.quantizer_path),
+        *arguments[:-1],
+        str(source),
+        str(temporary),
+        arguments[-1],
+        str(config.threads),
+    ]
+    try:
+        result = run_monitored(command)
+        combined = result["stdout"] + "\n" + result["stderr"]
+        marker = f"blk.{schedule.remapped_protected_block}."
+        override_lines = [
+            line for line in combined.splitlines() if "applying manual override" in line
+        ]
+        if len(override_lines) != 4 or any(marker not in line for line in override_lines):
+            raise RuntimeError(
+                "llama-quantize did not apply exactly four remapped protected-block overrides"
+            )
+        if not temporary.is_file() or temporary.stat().st_size <= 0:
+            raise RuntimeError("joint GGUF quantization did not create an artifact")
+        reader = _load_gguf().GGUFReader(temporary)
+        output_tensor = next(
+            (tensor for tensor in reader.tensors if tensor.name == "output.weight"),
+            None,
+        )
+        protected_tensors = [
+            tensor
+            for tensor in reader.tensors
+            if tensor.name.startswith(marker)
+            and tensor.name.endswith(".weight")
+            and getattr(tensor.tensor_type, "name", "").lower()
+            == schedule.protected_quant.lower()
+        ]
+        types_valid = (
+            output_tensor is not None
+            and getattr(output_tensor.tensor_type, "name", "").lower()
+            == schedule.output_quant.lower()
+            and len(protected_tensors) == 4
+        )
+        del reader, output_tensor, protected_tensors
+        gc.collect()
+        if not types_valid:
+            raise RuntimeError("joint GGUF tensor types do not match the requested schedule")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {
+        "base_quant": schedule.base_quant,
+        "output_quant": schedule.output_quant,
+        "protected_quant": schedule.protected_quant,
+        "manual_override_count": len(override_lines),
+        "protected_block_marker": marker,
+        "stdout_sha256": hashlib.sha256(result["stdout"].encode("utf-8")).hexdigest(),
+        "stderr_sha256": hashlib.sha256(result["stderr"].encode("utf-8")).hexdigest(),
+        "elapsed_seconds": result["elapsed_seconds"],
+    }
+
+
+def _runtime(
+    config: GGUFConfig,
+    *,
+    perplexity: dict[str, Any],
+    decode: dict[str, Any],
+    quantization_valid: bool,
+) -> dict[str, Any]:
+    peak_ram = max(
+        int(perplexity["peak_process_tree_ram_bytes"]),
+        int(decode["peak_process_tree_ram_bytes"]),
+    )
+    accepted = (
+        quantization_valid
+        and perplexity["perplexity"] > 0
+        and decode["decode_tok_per_s"] > 0
+        and peak_ram <= config.max_peak_ram_bytes
+    )
+    return {
+        "accepted": accepted,
+        "engine": "llama.cpp",
+        "release": config.release,
+        "decode": decode,
+        "peak_process_tree_ram_bytes": peak_ram,
+    }
+
+
+def _dominates(candidate: dict[str, Any], comparator: dict[str, Any]) -> bool:
+    candidate_bytes = candidate["artifact"]["bytes"]
+    candidate_kl = candidate["perplexity"]["kl_divergence"]
+    comparator_bytes = comparator["artifact"]["bytes"]
+    comparator_kl = comparator["perplexity"]["kl_divergence"]
+    return (
+        candidate_bytes <= comparator_bytes
+        and candidate_kl <= comparator_kl
+        and (candidate_bytes < comparator_bytes or candidate_kl < comparator_kl)
+    )
+
+
+def _matches_dynamic(candidate: dict[str, Any], dynamic: dict[str, Any]) -> bool:
+    candidate_bytes = candidate["artifact"]["bytes"]
+    candidate_kl = candidate["perplexity"]["kl_divergence"]
+    candidate_speed = candidate["runtime"]["decode"]["decode_tok_per_s"]
+    dynamic_bytes = dynamic["artifact"]["bytes"]
+    dynamic_kl = dynamic["perplexity"]["kl_divergence"]
+    dynamic_speed = dynamic["runtime"]["decode"]["decode_tok_per_s"]
+    return (
+        candidate_bytes <= dynamic_bytes
+        and candidate_kl <= dynamic_kl
+        and candidate_speed >= dynamic_speed
+        and (
+            candidate_bytes < dynamic_bytes
+            or candidate_kl < dynamic_kl
+            or candidate_speed > dynamic_speed
+        )
+    )
+
+
+def _load_per_layer_report(config: GGUFConfig, config_path: Path) -> dict[str, Any]:
+    from squeeze.verify.tier1_gguf import verify_tier1_gguf
+
+    result = verify_tier1_gguf(
+        config.output_path,
+        config_path=config_path,
+        replay=False,
+    )
+    if result.get("evidence_valid") is not True:
+        raise ValueError("joint search requires valid fair per-layer GGUF evidence")
+    report = json.loads(config.output_path.read_text(encoding="utf-8"))
+    if report["reference"]["source_fp16"] != _receipt(config.source_path):
+        raise ValueError("per-layer report source does not match the joint source")
+    if report["reference"]["probe"] != _receipt(config.probe_path):
+        raise ValueError("per-layer report probe does not match the joint probe")
+    if report["reference"]["base_logits"] != _receipt(config.base_logits_path):
+        raise ValueError("per-layer report logits do not match the joint logits")
+    return report
+
+
+def run_tier1_joint(*, config_path: Path) -> dict[str, Any]:
+    config_path = config_path.resolve()
+    config = load_gguf_config(config_path)
+    _require_reproducible_git_state()
+    if config.block_count != 12 or config.context_tokens != 512 or config.chunks != 16:
+        raise ValueError("joint kill test requires the frozen 12-block/512-token/16-chunk protocol")
+    before_disk = _disk_snapshot()
+    if before_disk["c_free_gib"] < 50 or before_disk["project_gib"] > 100:
+        raise RuntimeError(f"Tier 1 joint pre-run disk guardrail failed: {before_disk}")
+    for required in (
+        config.source_path,
+        config.probe_path,
+        config.base_logits_path,
+        config.lockfile_path,
+        config.structural_report_path,
+        config.output_path,
+        config.quantizer_path,
+        config.perplexity_path,
+        config.bench_path,
+        config.imatrix_tool_path,
+    ):
+        if not required.is_file():
+            raise FileNotFoundError(f"Tier 1 joint prerequisite is missing: {required}")
+
+    per_layer = _load_per_layer_report(config, config_path)
+    binary_archive = _require_sha(
+        config.binary_archive_path,
+        config.binary_archive_sha256,
+        "llama.cpp binary archive",
+    )
+    source_archive = _require_sha(
+        config.source_archive_path,
+        config.source_archive_sha256,
+        "llama.cpp source archive",
+    )
+    receipts = {
+        "source": _receipt(config.source_path),
+        "probe": _receipt(config.probe_path),
+        "base_logits": _receipt(config.base_logits_path),
+        "lockfile": _receipt(config.lockfile_path),
+        "per_layer_report": _receipt(config.output_path),
+        "structural_report": _receipt(config.structural_report_path),
+        "binary_archive": binary_archive,
+        "source_archive": source_archive,
+        "quantizer": _receipt(config.quantizer_path),
+        "perplexity": _receipt(config.perplexity_path),
+        "bench": _receipt(config.bench_path),
+        "imatrix": _receipt(config.imatrix_tool_path),
+    }
+    comparators = per_layer["same_runtime_uniform4"]["comparators"]
+    reference_decode = per_layer["reference"]["fp16_decode"]
+
+    print("Tier 1 joint: generating the fixed-probe importance matrix", flush=True)
+    imatrix_generation = _generate_imatrix(config, config.imatrix_path)
+    imatrix_receipt = _receipt(config.imatrix_path)
+    dynamic_path = config.joint_root / "dynamic" / "q4_k_m-imatrix.gguf"
+    print("Tier 1 joint: measuring imatrix-calibrated Q4_K_M", flush=True)
+    dynamic_quant = _quantize_imatrix(
+        config,
+        source=config.source_path,
+        imatrix=config.imatrix_path,
+        destination=dynamic_path,
+    )
+    dynamic_artifact = _receipt(dynamic_path)
+    dynamic_perplexity = _perplexity(config, dynamic_path)
+    dynamic_decode = _bench(config, dynamic_path)
+    dynamic_runtime = _runtime(
+        config,
+        perplexity=dynamic_perplexity,
+        decode=dynamic_decode,
+        quantization_valid=True,
+    )
+    dynamic = {
+        "method": "llama.cpp-imatrix-calibrated-Q4_K_M",
+        "calibration_protocol": {
+            "probe_sha256": receipts["probe"]["sha256"],
+            "chunks": config.chunks,
+            "context_tokens": config.context_tokens,
+            "process_output": True,
+            "generation": imatrix_generation,
+        },
+        "imatrix": imatrix_receipt,
+        "artifact": dynamic_artifact,
+        "quantization": dynamic_quant,
+        "perplexity": dynamic_perplexity,
+        "runtime": dynamic_runtime,
+    }
+    print(
+        f"  bytes={dynamic_artifact['bytes']} KL={dynamic_perplexity['kl_divergence']:.6f} "
+        f"dPPL={dynamic_perplexity['perplexity_degradation_percent']:.3f}% "
+        f"decode={dynamic_decode['decode_tok_per_s']:.3f} tok/s",
+        flush=True,
+    )
+
+    candidates: list[dict[str, Any]] = []
+    transient_root = config.joint_root / "transient"
+    transient_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="joint-pruned-", dir=transient_root) as directory:
+        directory_path = Path(directory)
+        for index, schedule in enumerate(
+            build_joint_schedules(block_count=config.block_count), 1
+        ):
+            fingerprint = schedule.fingerprint()
+            pruned_path = directory_path / f"drop-{schedule.dropped_block}.gguf"
+            model_path = config.joint_root / "candidates" / fingerprint / "model.gguf"
+            print(
+                f"Tier 1 joint candidate {index}/{config.block_count}: drop block "
+                f"{schedule.dropped_block}, protect original block {schedule.protected_block} "
+                f"as remapped block {schedule.remapped_protected_block}",
+                flush=True,
+            )
+            prune_receipt = write_pruned_fp16_gguf(
+                config.source_path,
+                pruned_path,
+                dropped_block=schedule.dropped_block,
+            )
+            prune_transform = {
+                key: value for key, value in prune_receipt.items() if key != "path"
+            }
+            quantization = _quantize_joint(
+                config,
+                schedule=schedule,
+                source=pruned_path,
+                destination=model_path,
+            )
+            artifact = _receipt(model_path)
+            perplexity = _perplexity(config, model_path)
+            decode = _bench(config, model_path)
+            runtime = _runtime(
+                config,
+                perplexity=perplexity,
+                decode=decode,
+                quantization_valid=quantization["manual_override_count"] == 4,
+            )
+            fitness = compute_candidate_fitness(
+                source_bytes=receipts["source"]["bytes"],
+                artifact_bytes=artifact["bytes"],
+                candidate_tok_per_s=decode["decode_tok_per_s"],
+                reference_tok_per_s=reference_decode["decode_tok_per_s"],
+                kl_divergence=perplexity["kl_divergence"],
+                candidate_perplexity=perplexity["perplexity"],
+                reference_perplexity=perplexity["reference_perplexity"],
+                peak_ram_bytes=runtime["peak_process_tree_ram_bytes"],
+                max_peak_ram_bytes=config.max_peak_ram_bytes,
+                runtime_valid=runtime["accepted"],
+            )
+            candidate = {
+                "schedule": schedule.canonical_dict(),
+                "schedule_fingerprint": fingerprint,
+                "artifact": artifact,
+                "prune_transform": prune_transform,
+                "quantization": quantization,
+                "perplexity": perplexity,
+                "runtime": runtime,
+                "full_fitness": fitness,
+            }
+            candidate["dominates_same_runtime_uniform4"] = sorted(
+                comparator["variant_id"]
+                for comparator in comparators
+                if _dominates(candidate, comparator)
+            )
+            candidate["matches_or_beats_dynamic_baseline"] = _matches_dynamic(
+                candidate, dynamic
+            )
+            candidates.append(candidate)
+            pruned_path.unlink(missing_ok=True)
+            print(
+                f"  bytes={artifact['bytes']} KL={perplexity['kl_divergence']:.6f} "
+                f"dPPL={perplexity['perplexity_degradation_percent']:.3f}% "
+                f"decode={decode['decode_tok_per_s']:.3f} tok/s "
+                f"hard_reject={fitness['hard_rejected']}",
+                flush=True,
+            )
+
+    eligible = [
+        item
+        for item in candidates
+        if item["dominates_same_runtime_uniform4"]
+        and not item["full_fitness"]["hard_rejected"]
+    ]
+    research_eligible = [
+        item for item in eligible if item["matches_or_beats_dynamic_baseline"]
+    ]
+    champion = (
+        max(
+            eligible,
+            key=lambda item: (
+                item["full_fitness"]["fitness"],
+                item["schedule_fingerprint"],
+            ),
+        )
+        if eligible
+        else None
+    )
+    status = "accepted" if champion is not None else "gate-failed"
+    final_disk = _disk_snapshot()
+    if final_disk["c_free_gib"] < 50 or final_disk["project_gib"] > 100:
+        raise RuntimeError(f"Tier 1 joint disk guardrail failed: {final_disk}")
+
+    tool_receipts = {
+        name: receipts[name]
+        for name in (
+            "binary_archive",
+            "source_archive",
+            "quantizer",
+            "perplexity",
+            "bench",
+            "imatrix",
+        )
+    }
+    identity_components = {
+        "config": config.snapshot(),
+        "source_fp16": receipts["source"],
+        "probe": receipts["probe"],
+        "base_logits": receipts["base_logits"],
+        "per_layer_report": receipts["per_layer_report"],
+        "structural_search_report": receipts["structural_report"],
+        "toolchain_receipts": tool_receipts,
+        "same_runtime_uniform4": comparators,
+        "dynamic_baseline": dynamic,
+    }
+    immutable = {
+        "schema_version": 1,
+        "milestone": "M6-tier1-joint-kill-test",
+        "status": status,
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "model": {
+            "id": config.model_id,
+            "revision": config.model_revision,
+            "source_block_count": config.block_count,
+            "candidate_block_count": config.block_count - 1,
+            "target_runtime": "llama.cpp-cpu",
+        },
+        "provenance": {
+            "config_snapshot": config.snapshot(),
+            "evaluation_identity_components": identity_components,
+            "evaluation_identity": hashlib.sha256(
+                canonical_json_bytes(identity_components)
+            ).hexdigest(),
+            "git_commit": _git_commit(),
+            "seed": config.seed,
+        },
+        "toolchain": {
+            "release": config.release,
+            "commit": config.release_commit,
+            "receipts": tool_receipts,
+        },
+        "reference": {
+            "source_fp16": receipts["source"],
+            "probe": receipts["probe"],
+            "base_logits": receipts["base_logits"],
+            "per_layer_report": receipts["per_layer_report"],
+            "structural_search_report": receipts["structural_report"],
+            "fp16_decode": reference_decode,
+        },
+        "same_runtime_uniform4": comparators,
+        "dynamic_baseline": dynamic,
+        "search": {
+            "method": "exhaustive-physical-drop-plus-protected-precision",
+            "candidate_count": len(candidates),
+            "source_block_count": config.block_count,
+            "candidate_block_count": config.block_count - 1,
+            "drop_choices": list(range(config.block_count)),
+        },
+        "candidates": candidates,
+        "champion": champion,
+        "acceptance": {
+            "eligible_candidate_fingerprints": sorted(
+                item["schedule_fingerprint"] for item in eligible
+            ),
+            "research_value_candidate_fingerprints": sorted(
+                item["schedule_fingerprint"] for item in research_eligible
+            ),
+            "perplexity_hard_gate_percent": config.max_perplexity_degradation_percent,
+            "peak_ram_budget_bytes": config.max_peak_ram_bytes,
+            "uniform_frontier_status": "passed" if eligible else "failed",
+            "dynamic_baseline_status": (
+                "passed" if research_eligible else "failed"
+            ),
+            "highest_risk_assumption_status": (
+                "supported" if research_eligible else "failed"
+            ),
+            "failure_reason": (
+                None
+                if eligible
+                else "no hard-gate-valid joint candidate dominated a same-runtime uniform-4 comparator"
+            ),
+        },
+        "disk_guardrails": {"before": before_disk, "final": final_disk},
+    }
+    validate_tier1_joint_report(immutable)
+    immutable_path = write_content_addressed_json(
+        config.joint_output_path.parent,
+        "tier1-joint-immutable",
+        immutable,
+    )
+    report = {**immutable, "immutable_snapshot": _receipt(immutable_path)}
+    validate_tier1_joint_report(report)
+    write_json_atomic(config.joint_output_path, report)
+    return report
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the SQUEEZE Tier 1 joint kill test")
+    parser.add_argument("--config", type=Path, required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    report = run_tier1_joint(config_path=args.config)
+    print(
+        json.dumps(
+            {
+                "status": report["status"],
+                "champion": (
+                    report["champion"]["schedule_fingerprint"]
+                    if report["champion"] is not None
+                    else None
+                ),
+                "uniform_frontier": report["acceptance"]["uniform_frontier_status"],
+                "dynamic_baseline": report["acceptance"]["dynamic_baseline_status"],
+                "immutable_snapshot": report["immutable_snapshot"],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0 if report["status"] == "accepted" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -40,6 +40,8 @@ def test_gguf_config_uses_stable_decode_repetitions() -> None:
     assert config.benchmark_cooldown_seconds == 30.0
     assert config.max_background_cpu_percent == 10.0
     assert config.clean_cpu_samples == 3
+    assert config.joint_output_path.name == "tier1-joint.json"
+    assert config.imatrix_tool_path.name == "llama-imatrix.exe"
     assert config.max_perplexity_degradation_percent == 10.0
     assert config.replay_relative_tolerance == 0.02
 
