@@ -56,6 +56,16 @@ def validate_tier1_report(report: dict[str, Any]) -> None:
         or stage1_reference["tok_per_s"] <= 0
     ):
         raise ValueError("Tier 1 FP32 target-CPU speed reference is missing")
+    speed_cache = stage1_reference.get("cache")
+    if (
+        not isinstance(speed_cache, dict)
+        or not isinstance(speed_cache.get("path"), str)
+        or not isinstance(speed_cache.get("bytes"), int)
+        or speed_cache["bytes"] <= 0
+        or not isinstance(speed_cache.get("identity"), dict)
+    ):
+        raise ValueError("Tier 1 Stage 1 reference-speed cache receipt is missing")
+    _sha(speed_cache.get("sha256"), "Tier 1 Stage 1 reference-speed cache fingerprint")
     provider_audit = report.get("stage1_provider_audit")
     if (
         not isinstance(provider_audit, dict)

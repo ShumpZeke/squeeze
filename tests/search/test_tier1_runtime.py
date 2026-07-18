@@ -58,3 +58,28 @@ def test_stage1_uses_cuda_for_kl_and_cpu_for_cached_decode(
     assert kl == 0.0
     assert tok_per_s == 2.0
     assert sessions == ["cuda", "cpu"]
+
+
+def test_stage1_reference_speed_is_measured_once_then_reused(tmp_path: Path) -> None:
+    path = tmp_path / "reference-speed.json"
+    calls = 0
+
+    def measure():
+        nonlocal calls
+        calls += 1
+        return 0.0, 55.0 + calls
+
+    first = tier1_pipeline._load_or_measure_stage1_reference(
+        path=path,
+        identity={"probe": "fixed"},
+        measure=measure,
+    )
+    second = tier1_pipeline._load_or_measure_stage1_reference(
+        path=path,
+        identity={"probe": "fixed"},
+        measure=measure,
+    )
+
+    assert calls == 1
+    assert first == second
+    assert second["metrics"]["tok_per_s"] == 56.0

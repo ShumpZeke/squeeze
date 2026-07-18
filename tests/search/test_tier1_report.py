@@ -58,7 +58,16 @@ def _report() -> dict[str, object]:
         "evaluation_identity": "f" * 64,
         "reference": {
             "source_fp16": {"bytes": 400},
-            "stage1_fp32_target_cpu": {"kl_divergence": 0.0, "tok_per_s": 100.0},
+            "stage1_fp32_target_cpu": {
+                "kl_divergence": 0.0,
+                "tok_per_s": 100.0,
+                "cache": {
+                    "path": "artifacts/reference-speed.json",
+                    "bytes": 10,
+                    "sha256": "9" * 64,
+                    "identity": {"probe": "fixed"},
+                },
+            },
         },
         "local_llm": {
             "model": "tiny-local",

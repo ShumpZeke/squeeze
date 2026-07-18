@@ -367,6 +367,40 @@ def _reference_cache_config(config: Tier1Config, *, heldout: bool = False) -> An
     )()
 
 
+def _load_or_measure_stage1_reference(
+    *,
+    path: Path,
+    identity: dict[str, Any],
+    measure: Any,
+) -> dict[str, Any]:
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("Tier 1 Stage 1 reference-speed cache is unreadable") from exc
+        if payload.get("schema_version") != 1 or payload.get("identity") != identity:
+            raise ValueError("Tier 1 Stage 1 reference-speed cache identity changed")
+        metrics = payload.get("metrics", {})
+        if (
+            not isinstance(metrics.get("kl_divergence"), (int, float))
+            or not math.isfinite(metrics["kl_divergence"])
+            or not isinstance(metrics.get("tok_per_s"), (int, float))
+            or not math.isfinite(metrics["tok_per_s"])
+            or metrics["tok_per_s"] <= 0
+        ):
+            raise ValueError("Tier 1 Stage 1 reference-speed cache metrics are invalid")
+        return payload
+
+    kl, tok_per_s = measure()
+    payload = {
+        "schema_version": 1,
+        "identity": identity,
+        "metrics": {"kl_divergence": kl, "tok_per_s": tok_per_s},
+    }
+    write_json_atomic(path, payload)
+    return payload
+
+
 def _measure_stage1(
     *,
     candidate_path: Path,
@@ -562,13 +596,39 @@ def run_tier1(
         probe_sha256=heldout_sha256,
         config=_reference_cache_config(config, heldout=True),
     )
-    reference_stage1_kl, reference_stage1_tok_per_s = _measure_stage1(
-        candidate_path=REFERENCE_MODEL,
-        reference_cache_path=fitness_reference_cache,
-        probe_windows=assets.probe_windows,
-        config=config,
-        measure_speed=True,
+    stage1_reference_identity = {
+        "reference_artifact": reference_receipt,
+        "probe_sha256": assets.probe_sha256,
+        "threads": config.threads,
+        "decode_prompt_tokens": config.decode_prompt_tokens,
+        "decode_new_tokens": config.decode_new_tokens,
+        "decode_warmups": config.decode_warmups,
+        "execution": "KL:CUDAExecutionProvider;decode:CPUExecutionProvider",
+    }
+    stage1_reference_key = hashlib.sha256(
+        json.dumps(stage1_reference_identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    stage1_reference_path = (
+        PROJECT_ROOT
+        / "artifacts"
+        / "search"
+        / "tier1"
+        / "reference-speed"
+        / f"{stage1_reference_key}.json"
     )
+    stage1_reference_payload = _load_or_measure_stage1_reference(
+        path=stage1_reference_path,
+        identity=stage1_reference_identity,
+        measure=lambda: _measure_stage1(
+            candidate_path=REFERENCE_MODEL,
+            reference_cache_path=fitness_reference_cache,
+            probe_windows=assets.probe_windows,
+            config=config,
+            measure_speed=True,
+        ),
+    )
+    reference_stage1_kl = float(stage1_reference_payload["metrics"]["kl_divergence"])
+    reference_stage1_tok_per_s = float(stage1_reference_payload["metrics"]["tok_per_s"])
     if reference_stage1_tok_per_s <= 0:
         raise RuntimeError("Tier 1 FP32 CUDA speed reference is invalid")
     weight_nodes = discover_weight_matmuls(
@@ -586,6 +646,7 @@ def run_tier1(
                 "fitness_logits_sha256": fitness_cache_manifest["data_sha256"],
                 "heldout_probe_sha256": heldout_sha256,
                 "heldout_logits_sha256": heldout_cache_manifest["data_sha256"],
+                "stage1_reference_sha256": sha256_file(stage1_reference_path),
                 "stage1_execution": "KL:CUDAExecutionProvider;decode:CPUExecutionProvider",
                 "fitness_weights": {
                     "size": config.size_weight,
@@ -764,6 +825,12 @@ def run_tier1(
             "stage1_fp32_target_cpu": {
                 "kl_divergence": reference_stage1_kl,
                 "tok_per_s": reference_stage1_tok_per_s,
+                "cache": {
+                    "path": stage1_reference_path.relative_to(PROJECT_ROOT).as_posix(),
+                    "bytes": stage1_reference_path.stat().st_size,
+                    "sha256": sha256_file(stage1_reference_path),
+                    "identity": stage1_reference_identity,
+                },
             },
             "fp32_onnx_artifact": reference_receipt,
             "fp32_capability_audit": reference_audit,

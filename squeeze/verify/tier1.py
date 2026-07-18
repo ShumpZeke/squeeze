@@ -69,6 +69,25 @@ def verify_report(report_path: Path, *, project_root: Path = PROJECT_ROOT) -> di
             sha256=cache["data_sha256"],
             label=f"Tier 1 {cache_name}",
         )
+    speed_reference = report["reference"]["stage1_fp32_target_cpu"]
+    speed_cache = speed_reference["cache"]
+    speed_cache_path = _inside_project(project_root, speed_cache["path"])
+    _verify_file(
+        speed_cache_path,
+        byte_count=speed_cache["bytes"],
+        sha256=speed_cache["sha256"],
+        label="Tier 1 Stage 1 reference-speed cache",
+    )
+    speed_payload = json.loads(speed_cache_path.read_text(encoding="utf-8"))
+    if (
+        speed_payload.get("identity") != speed_cache.get("identity")
+        or speed_payload.get("metrics")
+        != {
+            "kl_divergence": speed_reference["kl_divergence"],
+            "tok_per_s": speed_reference["tok_per_s"],
+        }
+    ):
+        raise ValueError("Tier 1 Stage 1 reference-speed cache payload changed")
 
     checkpoint = report["search"]["checkpoint"]
     checkpoint_path = _inside_project(project_root, checkpoint["path"])
