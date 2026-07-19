@@ -25,6 +25,7 @@ from squeeze.meta_optimizer.model import (
 METRIC_FIELDS = ("artifact_bytes", "kl_divergence", "tok_per_s", "fitness")
 PAD_TOKEN = "<pad>"
 MASK_TOKEN = "<mask>"
+MINIMUM_PREFERENCE_RECORDS = 250
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,9 @@ class ObjectiveConfig:
     masked_weight: float = 0.5
     ranking_weight: float = 0.25
     ranking_margin: float = 0.0
+    preference_weight: float = 0.0
+    preference_margin: float = 0.0
+    preference_temperature: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -148,7 +152,20 @@ def load_experiment_config(
     objective_values = _strict_section(
         document,
         "objective",
-        {"metric_weight", "masked_weight", "ranking_weight", "ranking_margin"},
+        {
+            "metric_weight",
+            "masked_weight",
+            "ranking_weight",
+            "ranking_margin",
+            "preference_weight",
+            "preference_margin",
+            "preference_temperature",
+        },
+        optional={
+            "preference_weight",
+            "preference_margin",
+            "preference_temperature",
+        },
     )
     try:
         config = ExperimentConfig(
@@ -179,9 +196,14 @@ def load_experiment_config(
             config.objective.metric_weight,
             config.objective.masked_weight,
             config.objective.ranking_weight,
+            config.objective.preference_weight,
         )
     ):
         raise ValueError("objective weights cannot be negative")
+    if config.objective.ranking_margin < 0 or config.objective.preference_margin < 0:
+        raise ValueError("objective margins cannot be negative")
+    if config.objective.preference_temperature <= 0:
+        raise ValueError("objective.preference_temperature must be positive")
 
     base = config_path.parent
     paths: dict[str, Path] = {}
@@ -567,6 +589,26 @@ def train_experiment(
         manifest_path,
         fitness_aggregation=config.training.fitness_aggregation,
     )
+    real_evaluation_ids: set[str] = set()
+    for index, row in enumerate(data.rows):
+        if not data.fitness_mask[index]:
+            continue
+        example_id = row.get("example_id")
+        if not isinstance(example_id, str) or not example_id:
+            if config.objective.preference_weight > 0:
+                raise ValueError(
+                    "preference training requires a stable example_id for every real evaluation"
+                )
+            continue
+        real_evaluation_ids.add(example_id)
+    if (
+        config.objective.preference_weight > 0
+        and len(real_evaluation_ids) < MINIMUM_PREFERENCE_RECORDS
+    ):
+        raise ValueError(
+            "preference training requires at least 250 unique real evaluations; "
+            f"found {len(real_evaluation_ids)}"
+        )
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     target_step = config.training.total_steps if stop_after is None else stop_after
@@ -709,6 +751,11 @@ def train_experiment(
         "dataset_path": Path(dataset_path).as_posix(),
         "dataset_sha256": dataset_sha256,
         "dataset_records": len(data.rows),
+        "preference_gate": {
+            "enabled": config.objective.preference_weight > 0,
+            "minimum_unique_real_evaluations": MINIMUM_PREFERENCE_RECORDS,
+            "unique_real_evaluations": len(real_evaluation_ids),
+        },
         "vocab": dict(data.vocab),
         "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
         "device": str(device),

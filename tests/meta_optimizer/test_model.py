@@ -65,7 +65,7 @@ def test_multitask_loss_masks_missing_metrics_and_combines_pairwise_ranking() ->
         ranking_margin=0.0,
     )
 
-    assert set(losses) == {"total", "metric", "masked", "ranking"}
+    assert set(losses) == {"total", "metric", "masked", "ranking", "preference"}
     assert all(torch.isfinite(loss) for loss in losses.values())
     assert torch.allclose(
         losses["total"],
@@ -111,3 +111,46 @@ def test_ranking_loss_updates_the_deployed_fitness_metric_head() -> None:
     metric_gradient = model.metric_head[-1].weight.grad
     assert metric_gradient is not None
     assert metric_gradient[-1].abs().sum() > 0
+
+
+def test_preference_loss_updates_policy_head_from_real_fitness_ordering() -> None:
+    torch.manual_seed(6)
+    model = MetaOptimizerModel(
+        vocab_size=6,
+        max_nodes=4,
+        metric_count=4,
+        d_model=32,
+        nhead=4,
+        encoder_layers=1,
+        dim_feedforward=64,
+        dropout=0.0,
+    )
+    action_ids = torch.tensor([[1, 3, 4, 5], [1, 4, 3, 2], [1, 5, 2, 3]])
+    output = model(action_ids)
+    batch = MultiTaskBatch(
+        action_ids=action_ids,
+        masked_action_targets=torch.tensor(
+            [[2, -100, -100, -100], [5, -100, -100, -100], [4, -100, -100, -100]]
+        ),
+        metric_targets=torch.zeros((3, 4)),
+        metric_mask=torch.zeros((3, 4), dtype=torch.bool),
+        fitness=torch.tensor([1.0, 0.5, 0.0]),
+        fitness_mask=torch.tensor([True, True, False]),
+    )
+
+    losses = compute_multitask_loss(
+        output,
+        batch,
+        metric_weight=0.0,
+        masked_weight=0.0,
+        ranking_weight=0.0,
+        ranking_margin=0.0,
+        preference_weight=1.0,
+        preference_margin=0.0,
+        preference_temperature=1.0,
+    )
+    losses["total"].backward()
+
+    assert losses["preference"] > 0
+    assert model.action_head.weight.grad is not None
+    assert model.action_head.weight.grad.abs().sum() > 0

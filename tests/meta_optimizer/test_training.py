@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -258,3 +259,27 @@ def test_minimum_by_action_fitness_aggregation_is_train_only(tmp_path: Path) -> 
     )
     # Held-out targets are never rewritten using training observations.
     assert float(robust.fitness[8]) == pytest.approx(float(observed.fitness[8]))
+
+
+def test_preference_training_is_fail_closed_below_250_real_evaluations(
+    tmp_path: Path,
+) -> None:
+    dataset, manifest = _write_dataset(tmp_path)
+    base = _config()
+    preference = replace(
+        base,
+        objective=replace(
+            base.objective,
+            preference_weight=0.25,
+            preference_margin=0.0,
+            preference_temperature=1.0,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="at least 250 unique real evaluations"):
+        train_experiment(
+            config=preference,
+            dataset_path=dataset,
+            manifest_path=manifest,
+            run_dir=tmp_path / "preference",
+        )

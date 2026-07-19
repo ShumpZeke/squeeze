@@ -115,6 +115,9 @@ def compute_multitask_loss(
     masked_weight: float,
     ranking_weight: float,
     ranking_margin: float,
+    preference_weight: float = 0.0,
+    preference_margin: float = 0.0,
+    preference_temperature: float = 1.0,
 ) -> dict[str, Tensor]:
     if batch.metric_targets.shape != output.metrics.shape:
         raise ValueError("metric target shape does not match model output")
@@ -163,10 +166,47 @@ def compute_multitask_loss(
     else:
         ranking = _zero_like(output)
 
-    total = metric_weight * metric + masked_weight * masked + ranking_weight * ranking
+    if preference_temperature <= 0:
+        raise ValueError("preference_temperature must be positive")
+    if preference_margin < 0:
+        raise ValueError("preference_margin cannot be negative")
+    masked_counts = masked_positions.sum(dim=1)
+    preference_rows = batch.fitness_mask & masked_counts.gt(0)
+    preference_comparable = preference_rows[row] & preference_rows[column]
+    preference_difference = batch.fitness[row] - batch.fitness[column]
+    preference_comparable &= preference_difference.abs() > preference_margin
+    if preference_comparable.any():
+        safe_targets = batch.masked_action_targets.clamp_min(0)
+        target_log_probabilities = F.log_softmax(
+            output.action_logits.float(), dim=-1
+        ).gather(-1, safe_targets.unsqueeze(-1)).squeeze(-1)
+        target_log_probabilities = torch.where(
+            masked_positions,
+            target_log_probabilities,
+            torch.zeros_like(target_log_probabilities),
+        )
+        policy_scores = target_log_probabilities.sum(dim=1) / masked_counts.clamp_min(1)
+        preferred_sign = preference_difference[preference_comparable].sign()
+        policy_difference = (
+            policy_scores[row[preference_comparable]]
+            - policy_scores[column[preference_comparable]]
+        )
+        preference = F.softplus(
+            -preferred_sign * policy_difference / preference_temperature
+        ).mean()
+    else:
+        preference = _zero_like(output)
+
+    total = (
+        metric_weight * metric
+        + masked_weight * masked
+        + ranking_weight * ranking
+        + preference_weight * preference
+    )
     return {
         "total": total,
         "metric": metric,
         "masked": masked,
         "ranking": ranking,
+        "preference": preference,
     }
