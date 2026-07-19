@@ -49,14 +49,14 @@ def _class(schedule: LayerSchedule, tensor_class: str, qtype: str) -> LayerSched
 def build_probes() -> list[tuple[str, LayerSchedule]]:
     base = LayerSchedule(base_type=BASE, block_count=BLOCKS)
     probes = [
-        ("early03-Q5KM", _band(base, range(0, 4), "Q5_K_M")),
-        ("mid47-Q5KM", _band(base, range(4, 8), "Q5_K_M")),
-        ("late811-Q5KM", _band(base, range(8, 12), "Q5_K_M")),
-        ("ffn_down-Q5KM", _class(base, "ffn_down", "Q5_K_M")),
-        ("ffn_up-Q5KM", _class(base, "ffn_up", "Q5_K_M")),
-        ("attn_qkv-Q5KM", _class(base, "attn_qkv", "Q5_K_M")),
-        ("attn_output-Q5KM", _class(base, "attn_output", "Q5_K_M")),
-        ("attn_output-Q3KM-downgrade", _class(base, "attn_output", "Q3_K_M")),
+        ("early03-q5k", _band(base, range(0, 4), "q5_k")),
+        ("mid47-q5k", _band(base, range(4, 8), "q5_k")),
+        ("late811-q5k", _band(base, range(8, 12), "q5_k")),
+        ("ffn_down-q5k", _class(base, "ffn_down", "q5_k")),
+        ("ffn_up-q5k", _class(base, "ffn_up", "q5_k")),
+        ("attn_qkv-q5k", _class(base, "attn_qkv", "q5_k")),
+        ("attn_output-q5k", _class(base, "attn_output", "q5_k")),
+        ("attn_output-q3k-downgrade", _class(base, "attn_output", "q3_k")),
     ]
     for name, schedule in probes:
         errors = schedule.validate()

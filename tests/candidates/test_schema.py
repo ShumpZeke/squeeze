@@ -14,7 +14,7 @@ def _valid_config() -> CandidateConfig:
             default_type="Q4_K_M",
             token_embedding_type="Q8_0",
             output_tensor_type="Q6_K",
-            per_tensor_overrides=(("attn", "Q5_K_M"),),
+            per_tensor_overrides=(("attn", "q5_k"),),
             use_imatrix=True,
         ),
         structure=StructureSpec(removed_layers=(3,), mlp_reduction=0.25),

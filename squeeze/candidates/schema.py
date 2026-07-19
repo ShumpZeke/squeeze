@@ -25,6 +25,16 @@ KNOWN_GGUF_QUANTS = frozenset({
 # KV-cache types supported by llama.cpp CPU inference without flash-attn.
 KNOWN_KV_CACHE_TYPES = frozenset({"f16", "q8_0", "q4_0"})
 
+# Raw ggml TENSOR types accepted by parse_ggml_type for --tensor-type /
+# --token-embedding-type / --output-tensor-type. Distinct from the model
+# recipe names above (measured fact: 'Q5_K_M' is a recipe, not a tensor
+# type, and llama-quantize rejects it as an override). Compared lowercase.
+KNOWN_GGML_TENSOR_TYPES = frozenset({
+    "f32", "f16", "bf16", "q8_0", "q6_k", "q5_k", "q5_1", "q5_0",
+    "q4_k", "q4_1", "q4_0", "q3_k", "q2_k",
+    "iq4_nl", "iq4_xs", "iq3_s", "iq3_xxs", "iq2_m", "iq2_s", "iq2_xs", "iq2_xxs",
+})
+
 
 @dataclass(frozen=True)
 class QuantizationSpec:
@@ -72,19 +82,20 @@ class CandidateConfig:
         """Return all violations; empty list means the candidate is executable."""
         errors: list[str] = []
         q = self.quantization
+        if q.default_type not in KNOWN_GGUF_QUANTS:
+            errors.append(f"quantization.default_type: unsupported quant type {q.default_type!r}")
         for name, value in (
-            ("quantization.default_type", q.default_type),
             ("quantization.token_embedding_type", q.token_embedding_type),
             ("quantization.output_tensor_type", q.output_tensor_type),
         ):
-            if value is not None and value not in KNOWN_GGUF_QUANTS:
-                errors.append(f"{name}: unsupported quant type {value!r}")
+            if value is not None and value.lower() not in KNOWN_GGML_TENSOR_TYPES:
+                errors.append(f"{name}: not a ggml tensor type {value!r}")
         for pattern, qtype in q.per_tensor_overrides:
             if not pattern:
                 errors.append("quantization.per_tensor_overrides: empty pattern")
-            if qtype not in KNOWN_GGUF_QUANTS:
+            if qtype.lower() not in KNOWN_GGML_TENSOR_TYPES:
                 errors.append(
-                    f"quantization.per_tensor_overrides[{pattern!r}]: unsupported quant type {qtype!r}"
+                    f"quantization.per_tensor_overrides[{pattern!r}]: not a ggml tensor type {qtype!r}"
                 )
         s = self.structure
         if sorted(set(s.removed_layers)) != sorted(s.removed_layers):

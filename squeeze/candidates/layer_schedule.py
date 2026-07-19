@@ -18,10 +18,18 @@ from squeeze.candidates.schema import CandidateConfig, QuantizationSpec, Runtime
 # Quantizable tensor classes per GPT-NeoX (Pythia) block in GGUF.
 TENSOR_CLASSES = ("attn_qkv", "attn_output", "ffn_up", "ffn_down")
 
-# Monotone quality/size ladder used for one-step perturbations.
-QUANT_LADDER = (
-    "Q2_K", "Q3_K_S", "Q3_K_M", "Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M", "Q6_K", "Q8_0",
-)
+# Monotone quality/size ladder of raw ggml TENSOR types (what --tensor-type
+# actually parses; recipe names like Q5_K_M are rejected by llama-quantize).
+QUANT_LADDER = ("q2_k", "q3_k", "q4_k", "q5_k", "q6_k", "q8_0")
+
+# Ladder position that stands for "no override" under each base recipe.
+BASE_LADDER_TYPE = {
+    "Q2_K": "q2_k", "Q2_K_S": "q2_k",
+    "Q3_K_S": "q3_k", "Q3_K_M": "q3_k", "Q3_K_L": "q3_k",
+    "Q4_K_S": "q4_k", "Q4_K_M": "q4_k", "Q4_0": "q4_0",
+    "Q5_K_S": "q5_k", "Q5_K_M": "q5_k",
+    "Q6_K": "q6_k", "Q8_0": "q8_0",
+}
 
 
 @dataclass(frozen=True)
@@ -34,10 +42,11 @@ class LayerSchedule:
 
     def validate(self) -> list[str]:
         errors: list[str] = []
-        if self.base_type not in QUANT_LADDER:
-            errors.append(f"base_type {self.base_type!r} not on the ladder")
+        if self.base_type not in BASE_LADDER_TYPE:
+            errors.append(f"base_type {self.base_type!r} has no ladder equivalent")
         if self.block_count < 1:
             errors.append("block_count < 1")
+        base_ladder = BASE_LADDER_TYPE.get(self.base_type)
         seen: set[tuple[int, str]] = set()
         for block, tensor_class, qtype in self.overrides:
             if not 0 <= block < self.block_count:
@@ -46,7 +55,7 @@ class LayerSchedule:
                 errors.append(f"unknown tensor class {tensor_class!r}")
             if qtype not in QUANT_LADDER:
                 errors.append(f"override type {qtype!r} not on the ladder")
-            if qtype == self.base_type:
+            if qtype == base_ladder:
                 errors.append(f"redundant override ({block},{tensor_class}) equals base")
             if (block, tensor_class) in seen:
                 errors.append(f"duplicate override ({block},{tensor_class})")
@@ -59,13 +68,13 @@ class LayerSchedule:
         for b, c, q in self.overrides:
             if b == block and c == tensor_class:
                 return q
-        return self.base_type
+        return BASE_LADDER_TYPE[self.base_type]
 
     def with_assignment(self, block: int, tensor_class: str, qtype: str) -> "LayerSchedule":
         rest = tuple(
             (b, c, q) for b, c, q in self.overrides if (b, c) != (block, tensor_class)
         )
-        if qtype != self.base_type:
+        if qtype != BASE_LADDER_TYPE[self.base_type]:
             rest = rest + ((block, tensor_class, qtype),)
         return replace(self, overrides=tuple(sorted(rest)))
 

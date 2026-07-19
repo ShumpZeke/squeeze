@@ -27,7 +27,7 @@ def test_full_argv_ordering_and_flags():
             default_type="Q3_K_M",
             token_embedding_type="Q8_0",
             output_tensor_type="Q6_K",
-            per_tensor_overrides=(("attn_q", "Q5_K_M"), ("ffn_down", "Q4_K_S")),
+            per_tensor_overrides=(("attn_q", "q5_k"), ("ffn_down", "q4_k")),
             use_imatrix=True,
         ),
         structure=StructureSpec(removed_layers=(7, 3)),
@@ -40,7 +40,7 @@ def test_full_argv_ordering_and_flags():
     assert "--token-embedding-type" in argv and argv[argv.index("--token-embedding-type") + 1] == "Q8_0"
     assert "--output-tensor-type" in argv and argv[argv.index("--output-tensor-type") + 1] == "Q6_K"
     assert argv.count("--tensor-type") == 2
-    assert "attn_q=Q5_K_M" in argv and "ffn_down=Q4_K_S" in argv
+    assert "attn_q=q5_k" in argv and "ffn_down=q4_k" in argv
     assert argv[argv.index("--prune-layers") + 1] == "3,7"
     assert argv[-4:] == ["artifacts/pythia-160m-f16.gguf", "out.gguf", "Q3_K_M", "4"]
 
