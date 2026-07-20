@@ -4,7 +4,7 @@ This runbook contains only verified or explicitly pending commands. Update it wh
 
 ## Current state
 
-M0-M5 are independently validated under Prompt v2. M3 established the repeatable Transformers reference evaluator; M4 added committed, CPU-kernel-audited ONNX Runtime FP32, uniform INT4, uniform INT8, and hand-mixed baselines with immutable evidence. M5 added the typed ordered genome, deterministic repair/mutation operators, fail-closed capability registry, and a real 12-candidate one-block ONNX experiment. M6 Tier 1 whole-model search is active; no Tier 1 champion, Tier 2 export, or Tier 3 target claim is yet accepted.
+M0-M5 are independently validated under Prompt v2. M3 established the repeatable Transformers reference evaluator; M4 added committed, CPU-kernel-audited ONNX Runtime FP32, uniform INT4, uniform INT8, and hand-mixed baselines with immutable evidence. M5 added the typed ordered genome, deterministic repair/mutation operators, fail-closed capability registry, and a real 12-candidate one-block ONNX experiment. M6 remains in progress: the corrected ONNX and single-protected-block GGUF families fail the fair Tier 1 frontier gate, but Pass E's broader kill test still requires a real whole-block-drop plus bit-allocation space and a strong deployable dynamic baseline. No Tier 1 champion exists, so Tier 2 and Tier 3 remain blocked.
 
 ## Prerequisites verified on 2026-07-16
 
@@ -96,7 +96,7 @@ Stage 1 evaluates fixed-probe KL for every real content-addressed ONNX graph thr
 
 Full loop state includes populations, MAP-Elites archive, RNG state, generation, both arm counters, proposer accounting, and an evaluator-identity hash. The short FP32 target-CPU speed denominator is measured once into an atomic content-addressed cache; its fingerprint is part of the evaluator identity and its payload is rehashed by the verifier, so resume cannot change previously checkpointed fitness by remeasuring a noisy denominator. Loop checkpoints are atomically written with flush/fsync and rename. A forced mid-generation regression test proves resume from the last complete checkpoint produces the same champion, arm statistics, and archive as an uninterrupted run. The runnable watchdog monitors checkpoint signature changes, kills a stale process after 30 minutes, logs JSONL diagnostics, restarts from the command's resume flag, and parks after at most three restarts.
 
-LM Studio `0.4.19+2` was installed through Windows Package Manager on 2026-07-18. The server binds only `127.0.0.1:1234`; `GET /v1/models` returned the exact pinned identifier, and a real structured proposal produced an actual schedule mutation. These setup facts are not Tier 1 acceptance evidence. M6 remains open until both smoke invocations, the full generation-10 held-out run, immutable verification, and fresh independent red-team validation pass.
+LM Studio `0.4.19+2` was installed through Windows Package Manager on 2026-07-18. The server binds only `127.0.0.1:1234`; `GET /v1/models` returned the exact pinned identifier, and a real structured proposal produced an actual schedule mutation. These setup facts are not Tier 1 acceptance evidence. The generation-10 loop mechanics are preserved separately in `reports/tier1-structure.json`; this report proves two islands, MAP-Elites diversity, both mutation arms, held-out validation, and checkpoint resume without treating the failed ONNX Stage-2 result as a champion.
 
 Run the exact smoke fresh and then resume it:
 
@@ -122,4 +122,45 @@ The overnight wrapper is:
 
 `--resume` is bootstrap-safe: if the named checkpoint is absent, the command starts a fresh atomic run; if it exists, the evaluator/proposer identities must match and the complete loop state is restored. This lets the same watchdog command serve both the first launch and every restart.
 
-Tier 1 search evidence, export, and all Tier 2/Tier 3 claims remain pending until their gates pass.
+### Current family-level Tier 1 result
+
+The corrected GGUF protocol generates Q4_0 and Q4_K_M itself and evaluates them under the identical llama.cpp `b10066` source/probe/logits/runtime identity used for the non-uniform candidates. Before every throughput run, it cools for 30 seconds, requires three consecutive one-second whole-system CPU samples at or below 10%, pins one logical CPU per physical core, sets High process priority, and uses 11 internal repetitions. The report validator recomputes same-runtime Pareto dominance and supports a fail-closed `gate-failed` state with no champion. The standalone verifier rehashes every artifact and, for a failed gate, rebuilds and replays both comparators.
+
+Run the canonical failure audit:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m squeeze.search.tier1_structure_report --source reports\tier1.json --output reports\tier1-structure.json
+& .\.venv\Scripts\python.exe -m squeeze.search.tier1_gguf_pipeline --config configs\tier1-gguf-pythia-160m.toml
+& .\.venv\Scripts\python.exe -m squeeze.verify.tier1_gguf reports\tier1-gguf.json --config configs\tier1-gguf-pythia-160m.toml
+```
+
+The last two commands return exit code `2`, which means evidence integrity passed but this schedule family is not accepted. Q4_0 is `103,461,056` bytes with KL `0.368604`; Q4_K_M is `109,847,744` bytes with KL `0.210799`. Every searched non-uniform schedule is `133,659,584` bytes. The best is block 8 with KL `0.055342` and `5.8292%` perplexity degradation, but it is larger than Q4_0 by `30,198,528` bytes and larger than Q4_K_M by `23,811,840` bytes. It therefore dominates neither comparator. The eligible set is empty and `champion` is `null`. This evidence does not yet prove that the full joint, kernel-constrained assumption fails; `research/REPORT.md` lines 195-203 additionally require whole-block dropping and a strong dynamic baseline. Tier 2/Tier 3 remain unstarted while those M6 requirements are completed. The scoped evidence is `reports/M6_TIER1_FAILURE.md`.
+
+## Learned meta-optimizer bootstrap
+
+M6L trains a schedule-native PyTorch Transformer, not the compressed target model. It consumes canonical JSONL trajectories extracted from the real evolutionary evaluator, predicts artifact bytes/KL/CPU speed/fitness, learns within-protocol ranking, and reconstructs masked schedule operations. Synthetic legal schedules are permitted only for masked legality and reconstruction targets; they never receive fabricated quality, speed, or reward labels.
+
+The promoted model is the three-member 4M Round-2 ensemble under `artifacts/meta_optimizer/round2`. It was selected from measured 0.8M, 4M, and 15M arms and then challenged with four learned versus four equal-budget random proposals. The best learned schedule scored `0.937129952`, compared with `0.919110636` for matched random and `0.885966706` for the historical unchanged local-LLM arm. Static verification rehashes all three checkpoints, every candidate artifact, config/dataset/source receipts, the immutable snapshot, and recomputes all fitness/baseline comparisons.
+
+Run the accepted evidence checks:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m squeeze.verify.meta_optimizer reports\meta-optimizer-active-round2.json
+& .\.venv\Scripts\python.exe -m squeeze.verify.meta_optimizer reports\meta-optimizer-replay-round2.json
+```
+
+The replay report alternates the strongest learned and matched-random candidate for five measurements per arm. It records every raw KL, target-CPU throughput, and recomputed fitness sample; acceptance requires a strict median win. Current medians are `0.926730255` learned and `0.802620327` random, with margin `0.124109928` and learned all-pairs win rate `0.8`.
+
+Refresh the exact interruption/resume proof in separate run directories:
+
+```powershell
+& .\.venv\Scripts\python.exe -m squeeze.meta_optimizer.train --config configs\meta-optimizer-smoke.toml --run-dir artifacts\meta_optimizer\proof-current\uninterrupted --stop-after 10
+& .\.venv\Scripts\python.exe -m squeeze.meta_optimizer.train --config configs\meta-optimizer-smoke.toml --run-dir artifacts\meta_optimizer\proof-current\resumed --stop-after 5
+& .\.venv\Scripts\python.exe -m squeeze.meta_optimizer.train --config configs\meta-optimizer-smoke.toml --run-dir artifacts\meta_optimizer\proof-current\resumed --stop-after 10 --resume
+```
+
+The current proof produces identical model SHA-256 `B75E16B20E1D8BB94C808952BDE889DE3E348BCB1470BF82E544845C0BE8AE32` and optimizer SHA-256 `5A8C0CDAC7AD2CF39E5B394B12350CE5C425F2669E3CBBB373BA9FB3839687AA`, with `resume_count=1` in the resumed report.
+
+Do not describe this bootstrap as cross-model generalization or a full Tier-1/Tier-2/Tier-3 result. The 77 current real observations all use Pythia-160M and one ONNX evaluator protocol. Promotion now requires an unseen model/revision outer test and a larger real-evaluation corpus; policy-RL stages remain closed below 250 unique real measurements.

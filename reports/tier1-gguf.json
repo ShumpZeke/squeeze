@@ -1,0 +1,1611 @@
+{
+  "acceptance": {
+    "dominates_same_runtime_uniform4": false,
+    "eligible_candidate_fingerprints": [],
+    "failure_reason": "no hard-gate-valid candidate Pareto-dominated a same-runtime uniform-4 comparator",
+    "non_uniform": false,
+    "peak_ram_budget_bytes": 8589934592,
+    "perplexity_hard_gate_percent": 10.0
+  },
+  "candidates": [
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/0e15730870e3edbf96a9d74bd8424cb77f536a4cbafd705ec97caa4dc9e20c37/model.gguf",
+        "sha256": "f65415d5eaf7f50380f324c191639636203ce54a736d60ae68b257ebd3ddcda8"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.231953242593606,
+        "hard_rejected": false,
+        "kl_term": -0.179496,
+        "perplexity_degradation_percent": 8.793493109903908,
+        "perplexity_penalty": -7.793493109903908,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.45178447741177524
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.608758999995189,
+        "kl_divergence": 0.089748,
+        "maximum_kl_divergence": 4.565547,
+        "peak_process_tree_ram_bytes": 306470912,
+        "perplexity": 98.606189,
+        "perplexity_degradation_percent": 8.793500000000009,
+        "perplexity_ratio": 1.087935,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 80.098,
+        "stderr_sha256": "00761272e0868303e10bd863b40e2e1f46c44ac02e3c54741ec172bbf79602ef",
+        "stdout_sha256": "84790f2151d7d8a7fa99aa6f5e005f3d1d18f4681771ef6bb6508a29a2dce9c0"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.92430659999809,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.0.",
+        "stderr_sha256": "ce603c2fd3577f86127234d245b79dd0b2c1d73042dd0a1aa16c7946da800e8f",
+        "stdout_sha256": "bfba2d42d05d6637032ef4586510531b8e881f416fe9141c610033669c4eee25"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 302.504821,
+          "decode_tokens": 128,
+          "elapsed_seconds": 6.029042800000752,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              5.4,
+              2.9,
+              6.1
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              5.4,
+              2.9,
+              6.1
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164237312,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "9f1de533f55a234eb7cec0356b6f968f5f63d00b03a72b668bb6e0da8a93505c"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306470912,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 0,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "0e15730870e3edbf96a9d74bd8424cb77f536a4cbafd705ec97caa4dc9e20c37"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/3c8175974e3b2857555dde643a176eb9241e59ff575c84cdb3bb4df31d0115fc/model.gguf",
+        "sha256": "04a48443cbc0f24fc18f7f0d81644139bff1613dc3bd9230e31ee8fb66fe20ae"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.375298322665909,
+        "hard_rejected": false,
+        "kl_term": -0.180532,
+        "perplexity_degradation_percent": 9.066634800044197,
+        "perplexity_penalty": -8.066634800044197,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5826170874797609
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.592688299999281,
+        "kl_divergence": 0.090266,
+        "maximum_kl_divergence": 4.595647,
+        "peak_process_tree_ram_bytes": 306655232,
+        "perplexity": 98.853754,
+        "perplexity_degradation_percent": 9.06659999999999,
+        "perplexity_ratio": 1.090666,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 80.711,
+        "stderr_sha256": "bd1114d78834b3b505a12e94adf9221c162c92ce99682793215c6dab7146fd14",
+        "stdout_sha256": "d1fa3f6281419d33810138e295002da681126d211f8088b9e317bc37a4687ef2"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.8882393000021693,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.1.",
+        "stderr_sha256": "ded397dbe62e4a55e5c5d729a8571bc6d52aea5c5e612573b804ebf147fba917",
+        "stdout_sha256": "791ce31654fec3f90dbfb29806f9051742d50789d71ed41fc52006f717fc35ff"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 362.661439,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.91345800000272,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.6,
+              1.6,
+              2.1
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              14.0,
+              2.6,
+              1.6,
+              2.1
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 4.0
+          },
+          "peak_process_tree_ram_bytes": 164159488,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "afaf420495bcba3d579791780146c09c40365b9f8253e73cb1373661cfc792bf"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306655232,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 1,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "3c8175974e3b2857555dde643a176eb9241e59ff575c84cdb3bb4df31d0115fc"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/e54a93513bd679538f8617cb0a9c6c85567d86b5487881c73997c8e3b7caf22d/model.gguf",
+        "sha256": "10373ace1a7d6d5b59480f16a5d94bad196041fb3b856802f52363586f49b7a8"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.643296769569979,
+        "hard_rejected": false,
+        "kl_term": -0.178156,
+        "perplexity_degradation_percent": 9.305004476747769,
+        "perplexity_penalty": -8.305004476747769,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.550612317279264
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.451542599999812,
+        "kl_divergence": 0.089078,
+        "maximum_kl_divergence": 4.37896,
+        "peak_process_tree_ram_bytes": 306520064,
+        "perplexity": 99.069803,
+        "perplexity_degradation_percent": 9.305000000000007,
+        "perplexity_ratio": 1.09305,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.299,
+        "stderr_sha256": "ca7a05aad4c826735fb18990e20cd649acf328ca5480371b48fa276bc1a1ac32",
+        "stdout_sha256": "a34b3619b3dac731bea0b3a0f9ae3b91f87d9261d28f9a7b7811ffc259cb6aab"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9280914999981178,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.2.",
+        "stderr_sha256": "bbf873c8631e06716125040dfa5189fa2d79734f3bc43966548a8f9b1a2d0f2a",
+        "stdout_sha256": "6bf94bca2d586cba2e16af5774766622e41512d2ef5d04ccf900dbd0a31cf224"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 346.922597,
+          "decode_tokens": 128,
+          "elapsed_seconds": 5.145749499999511,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              1.8,
+              2.1,
+              1.4
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              1.8,
+              2.1,
+              1.4
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164294656,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "990400352b603efcf50147d4908323b438a6daa54211973b81cc37e72e99b3bc"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306520064,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 2,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "e54a93513bd679538f8617cb0a9c6c85567d86b5487881c73997c8e3b7caf22d"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/f92f80b6366000f74fee32c2b2839ebe09ff92f3392409418e1f786826bece07/model.gguf",
+        "sha256": "2f03df18aa66eba86604402e4540723aeb97d79a8f9523db1a5c55936c446dbe"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -5.946120761707728,
+        "hard_rejected": false,
+        "kl_term": -0.177452,
+        "perplexity_degradation_percent": 8.642328191736466,
+        "perplexity_penalty": -7.642328191736466,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.584408040130212
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.551642799997353,
+        "kl_divergence": 0.088726,
+        "maximum_kl_divergence": 4.520795,
+        "peak_process_tree_ram_bytes": 306651136,
+        "perplexity": 98.469179,
+        "perplexity_degradation_percent": 8.642299999999992,
+        "perplexity_ratio": 1.086423,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.176,
+        "stderr_sha256": "1a35c85129759d48f689628d638d617eeca734316ff19e6f1461126e6e633477",
+        "stdout_sha256": "1c4c851aab96a1d84f8f825d1085600da5cbeba2d5aef9e3d1388d1ace8a970e"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.8775236000001314,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.3.",
+        "stderr_sha256": "be7716633c20d6cdb03f1b2d2a404e3088db56bf193850c7561bd0f5309a6246",
+        "stdout_sha256": "7c468726d69c5df74f66a458e5849b679abd7091439ab5f4d47b6697bc141150"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 363.562969,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.915268600001582,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.2,
+              4.1,
+              3.9
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.2,
+              4.1,
+              3.9
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164245504,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "86eafbce2b9b43cc6a01b86797fbb9e842af9e84dd0cc6f2f7b8ee99bc312efa"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306651136,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 3,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "f92f80b6366000f74fee32c2b2839ebe09ff92f3392409418e1f786826bece07"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/3b417c3c645a7d41deba91a97168e578156885cdfebaf743aa740a4a997e49d8/model.gguf",
+        "sha256": "1e9e602707ae5e308ebc3febb124079f4300a2ef3fdf13b2477bebf7bf6277e9"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -5.8961697326362374,
+        "hard_rejected": false,
+        "kl_term": -0.176024,
+        "perplexity_degradation_percent": 8.58715371375883,
+        "perplexity_penalty": -7.5871537137588305,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5777565912240666
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.800459999998566,
+        "kl_divergence": 0.088012,
+        "maximum_kl_divergence": 4.617344,
+        "peak_process_tree_ram_bytes": 306356224,
+        "perplexity": 98.419171,
+        "perplexity_degradation_percent": 8.587199999999996,
+        "perplexity_ratio": 1.085872,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.176,
+        "stderr_sha256": "9ec3e1a0f792ce2f8d60994065fbd4c914265232145a0ef10d38ca3442b272ef",
+        "stdout_sha256": "031cb90a06e3f18a40c2973cd50a8ade3231d3180b6e130a981e21109e174cbc"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9265999000053853,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.4.",
+        "stderr_sha256": "0df424cd68b52a0e77aeb2733e7587c188cc3fcfa8d2ceef5f7bb94480d51d94",
+        "stdout_sha256": "e1743cf7f3610b1596001bc22acdcb9cc5fa1573c270c1fd8dfd5fa815939b49"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 360.226012,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.953761800003122,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.4,
+              1.2,
+              2.3
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.4,
+              1.2,
+              2.3
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164110336,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "e925c1c5be3c5061a31202b4bb06059de8ea5ea36b6cbedc326d588a11eccebb"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306356224,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 4,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "3b417c3c645a7d41deba91a97168e578156885cdfebaf743aa740a4a997e49d8"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/00911cf402c389bf6898395e478ae08a8960edac08f0746c202b9212da722b60/model.gguf",
+        "sha256": "99b4fa371675e9ee672c6ecd64ed0e5b8f62cd09d0047eb016a00183d2d7dadd"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -5.7491607596111765,
+        "hard_rejected": false,
+        "kl_term": -0.170886,
+        "perplexity_degradation_percent": 8.450865868480726,
+        "perplexity_penalty": -7.450865868480726,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.583339718971023
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.514605100004701,
+        "kl_divergence": 0.085443,
+        "maximum_kl_divergence": 4.752381,
+        "peak_process_tree_ram_bytes": 306962432,
+        "perplexity": 98.295645,
+        "perplexity_degradation_percent": 8.450899999999994,
+        "perplexity_ratio": 1.084509,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.225,
+        "stderr_sha256": "56199976fbe9237d50a7543724b33ddf9d311a00d72130f2caf5d8e218a5d30d",
+        "stdout_sha256": "98715e3a43ad55a77e1a6ee7681edd2e9cfb392f8eab3faaafa8cdf6acac5ad9"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9191539000021294,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.5.",
+        "stderr_sha256": "795ef2cc5bac8696e50caba0efa10765fbe583cf7aae28ac4d6dd24b176d6e47",
+        "stdout_sha256": "e6418d5dcae17eccaa9f1f2effc007ca23d852edac878940fd47597a9d06ac3a"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 363.024928,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.959149200003594,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.9,
+              2.2,
+              2.4
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.9,
+              2.2,
+              2.4
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164257792,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "79bf1d59cd86e7c3773808faca0ff17992b7876929253ebdc33a8ae7a7a60120"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306962432,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 5,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "00911cf402c389bf6898395e478ae08a8960edac08f0746c202b9212da722b60"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/dfa8249548328ad1183ba7e553d55cc588c69bda1387d872583cb65bf4051664/model.gguf",
+        "sha256": "2e0e2c750c5b300f1ddd57ac7a088b64302292fe99f9bcb3d2cbaf30ee49913f"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -5.448038433176176,
+        "hard_rejected": false,
+        "kl_term": -0.171548,
+        "perplexity_degradation_percent": 8.124693437579056,
+        "perplexity_penalty": -7.124693437579056,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5589516145043535
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.888679999996384,
+        "kl_divergence": 0.085774,
+        "maximum_kl_divergence": 4.615868,
+        "peak_process_tree_ram_bytes": 307032064,
+        "perplexity": 98.000015,
+        "perplexity_degradation_percent": 8.124700000000008,
+        "perplexity_ratio": 1.081247,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.005,
+        "stderr_sha256": "b4d9d44593ef644002d34874d7f2a35599fbe298a5f9686f7c8931118a59a54e",
+        "stdout_sha256": "b97e2e7acd44929739afe4dca0cab01bf35ffb642efcf43cda49195d9bfe5661"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.852844200002437,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.6.",
+        "stderr_sha256": "dbea77fd5bfdeaa089a30cee7bda9cc87efa00ca8c1cf030ccaaa9999f0556af",
+        "stdout_sha256": "bda3d5eb6e508b86c338d63afbda3fad43a07fc0978c178268a0c7ad4930bddb"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 350.956545,
+          "decode_tokens": 128,
+          "elapsed_seconds": 5.119282399995427,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.4,
+              1.8,
+              2.1
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.4,
+              1.8,
+              2.1
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164098048,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "b16e8024fe70c7c7ce2481df3cb4179707137bac707d0ee5f92e595de33f5aeb"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 307032064,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 6,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "dfa8249548328ad1183ba7e553d55cc588c69bda1387d872583cb65bf4051664"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/fbc8c90052c870e15b4c8f35925e28a282d1644e6466047ea535a0a35c411ea5/model.gguf",
+        "sha256": "f0efccb5a654423df928202811dd8840a7957831e17afa2604b5c631024c2253"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.529376322009202,
+        "hard_rejected": false,
+        "kl_term": -0.170174,
+        "perplexity_degradation_percent": 9.230438168964195,
+        "perplexity_penalty": -8.230438168964195,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5819844570564668
+      },
+      "perplexity": {
+        "elapsed_seconds": 9.79246769999736,
+        "kl_divergence": 0.085087,
+        "maximum_kl_divergence": 4.223491,
+        "peak_process_tree_ram_bytes": 306757632,
+        "perplexity": 99.002219,
+        "perplexity_degradation_percent": 9.230399999999994,
+        "perplexity_ratio": 1.092304,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 81.348,
+        "stderr_sha256": "04db578d7cd8122a88eaa5e9e3730a9d946c7d3f958e3c210b8c01d5249c8e77",
+        "stdout_sha256": "795e9b2b814a4105e98f73177dae71177b5ad4f8b968056d4c6572c6b86e0bf2"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9282865000059246,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.7.",
+        "stderr_sha256": "91bda8f9ce06b1bcbccf631338979f3726e4bc83695aeb9752b808cc7f0be479",
+        "stdout_sha256": "1d2c6d8f8922ac92ff3620fc324fafc3b8f76f0d1f9383905f6e5cdaba6da709"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 362.34352,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.925952999998117,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              3.1,
+              2.7,
+              2.5
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              3.1,
+              2.7,
+              2.5
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164188160,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "761a5e21e6d56b866bea2cf1565762802c55cc1efc4a943d87450a9b59957f23"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306757632,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 7,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "fbc8c90052c870e15b4c8f35925e28a282d1644e6466047ea535a0a35c411ea5"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/6a383f65f41663cb2d880762ae880af0b93b87252af5b01f193096be744976b1/model.gguf",
+        "sha256": "19990ea2b2e9a26f27d33482afa07724f47e6055d1fff56653cfce65fa1bd2a1"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -3.0738107273093958,
+        "hard_rejected": false,
+        "kl_term": -0.110684,
+        "perplexity_degradation_percent": 5.829216477066543,
+        "perplexity_penalty": -4.829216477066543,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5768383598586211
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.808421300003829,
+        "kl_divergence": 0.055342,
+        "maximum_kl_divergence": 0.641728,
+        "peak_process_tree_ram_bytes": 307003392,
+        "perplexity": 95.919484,
+        "perplexity_degradation_percent": 5.829200000000001,
+        "perplexity_ratio": 1.058292,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 83.088,
+        "stderr_sha256": "662651ffb444e734d444580380bee23e751aac62dec9312464ab6e35afbd6cd0",
+        "stdout_sha256": "3d93592793fd9dc03d4debbd3777bfd6edefe60ca97fdd9a43a8af5eb6007d52"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.914265699997486,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.8.",
+        "stderr_sha256": "795311db013d3a969c42ebb01cf8a9bb422cc99b4916229eca3bc9abb64c646d",
+        "stdout_sha256": "63be6f48823120c225ffb745fa7d939095014cc87d4707bbede74dd817e227d2"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 359.767758,
+          "decode_tokens": 128,
+          "elapsed_seconds": 5.004225100004987,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              1.8,
+              3.1,
+              1.7
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              1.8,
+              3.1,
+              1.7
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164327424,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "2d9ae60f4a7a966b19b41d210de7e8c2d10b78d08a4c92fab01b73f4081ddd9c"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 307003392,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 8,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "6a383f65f41663cb2d880762ae880af0b93b87252af5b01f193096be744976b1"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/15e9149c278f9fbe6b55a4d8250f719911259b0e69eee3176834c8980ff6fbcf/model.gguf",
+        "sha256": "5447bafab99cabaa12810e03e4015e0b3260a8c9180fe32e3a4164715df6f2ac"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.0235804058013285,
+        "hard_rejected": false,
+        "kl_term": -0.17433,
+        "perplexity_degradation_percent": 8.722198125252694,
+        "perplexity_penalty": -7.722198125252694,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5836963295528393
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.819450199996936,
+        "kl_divergence": 0.087165,
+        "maximum_kl_divergence": 5.047516,
+        "peak_process_tree_ram_bytes": 306450432,
+        "perplexity": 98.54157,
+        "perplexity_degradation_percent": 8.72219999999999,
+        "perplexity_ratio": 1.087222,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 80.392,
+        "stderr_sha256": "e0beacb37097cf0b25ede33d9c11d3b525741c8cd05020c3b76a3b5bb99d14f8",
+        "stdout_sha256": "6760fb41b698646e3a99fcba5380e8b64949f060645c23d7ebdc6da1c7a9d498"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.912910799997917,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.9.",
+        "stderr_sha256": "e80857ca3eb536509e4478bdd2bf38831047d00fbe64b08200f48ef5c582f589",
+        "stdout_sha256": "8b194019fac6d3400758c6a2ef96dd5feced6ec0b6835d41f2faf819a27dcd71"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 363.20444,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.914011499997287,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.1,
+              3.2,
+              3.7
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.1,
+              3.2,
+              3.7
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164274176,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "5dfe2c2ecacbc07e7577fb013f7684534c7ffa17efa791e6be230533eb3c9065"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306450432,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 9,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "15e9149c278f9fbe6b55a4d8250f719911259b0e69eee3176834c8980ff6fbcf"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/7860358776b8d471bc7392df3e69cc3aedf831cef0d33602864523ad46e3158e/model.gguf",
+        "sha256": "744c8522d06d692d525ec8e5f83e84a5385f07f02826b515c907b9f83d42e991"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -6.303933304181139,
+        "hard_rejected": false,
+        "kl_term": -0.170174,
+        "perplexity_degradation_percent": 9.002181459488735,
+        "perplexity_penalty": -8.002181459488735,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5791707654090704
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.727358399999503,
+        "kl_divergence": 0.085087,
+        "maximum_kl_divergence": 5.053366,
+        "peak_process_tree_ram_bytes": 306487296,
+        "perplexity": 98.795336,
+        "perplexity_degradation_percent": 9.002200000000006,
+        "perplexity_ratio": 1.090022,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 80.662,
+        "stderr_sha256": "d6e94ea12c878a053273f87624d71c0888fe7f72c02d774ba00cdbc6beb6fd5b",
+        "stdout_sha256": "85c7aae36edac7b4e483c70d054f9468509ab9a1f26dafa7aa8906103d0e6982"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9304452000069432,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.10.",
+        "stderr_sha256": "58f52e4c69da5af97b9cde7ecfdfcb015ce722892239cb809c220e9b1d6a0167",
+        "stdout_sha256": "5c53d2b8ca0861a4ce66fcad9f5d34d8dd994befcc9a45e65b9585a09572d7ee"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 360.932914,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.945113000001584,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.4,
+              9.0,
+              3.0
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              1.2,
+              6.4,
+              10.9,
+              2.4,
+              9.0,
+              3.0
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 6.0
+          },
+          "peak_process_tree_ram_bytes": 164274176,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "640e6472f8e6e34563db9933d8bcd95f406d9c65e1db9252f8dfbb56d03e4cc4"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306487296,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 10,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "7860358776b8d471bc7392df3e69cc3aedf831cef0d33602864523ad46e3158e"
+    },
+    {
+      "artifact": {
+        "bytes": 133659584,
+        "path": "artifacts/search/tier1-gguf/candidates/4543da60c63666aecfe5d18fd605590854ce4551b80ad39d1d2bea945a56581d/model.gguf",
+        "sha256": "62565ae87ffadbfc63b8043d73b3281d5d2c2aa4dd0d6f69c4a7c85640db2973"
+      },
+      "dominates_same_runtime_uniform4": [],
+      "full_fitness": {
+        "fitness": -5.9349029571144,
+        "hard_rejected": false,
+        "kl_term": -0.17344,
+        "perplexity_degradation_percent": 8.639642727822746,
+        "perplexity_penalty": -7.639642727822746,
+        "rejection_reasons": [],
+        "size_term": 1.2892513898985265,
+        "speed_term": 0.5889283808098199
+      },
+      "perplexity": {
+        "elapsed_seconds": 8.836624700001266,
+        "kl_divergence": 0.08672,
+        "maximum_kl_divergence": 5.026955,
+        "peak_process_tree_ram_bytes": 306544640,
+        "perplexity": 98.466745,
+        "perplexity_degradation_percent": 8.63959999999999,
+        "perplexity_ratio": 1.086396,
+        "reference_perplexity": 90.636109,
+        "same_top_probability_percent": 80.392,
+        "stderr_sha256": "1a3de4d420c32077ac90fd93732c8e9dbc1b6ae31fd9b0df13c386057a144b10",
+        "stdout_sha256": "48bc8d518d77182198838a3bfeba8c534ebdf06dd3122853fdbfaf68529e1d58"
+      },
+      "quantization": {
+        "elapsed_seconds": 1.9282936000017799,
+        "manual_override_count": 4,
+        "protected_block_marker": "blk.11.",
+        "stderr_sha256": "90b02cf9ad185db0f2e07d685df9e40b093cab4e5dc0f980b7c79ad545f9aca6",
+        "stdout_sha256": "a6787888f561fa6f7fc741c364cfd94eb8accb2a37e57c8ec940936202668cf3"
+      },
+      "runtime": {
+        "accepted": true,
+        "decode": {
+          "cpu_affinity": [
+            0,
+            2,
+            4,
+            6,
+            8,
+            10
+          ],
+          "decode_tok_per_s": 365.848398,
+          "decode_tokens": 128,
+          "elapsed_seconds": 4.920683199998166,
+          "load_guard": {
+            "accepted": true,
+            "accepted_window_percent": [
+              2.9,
+              2.7,
+              2.2
+            ],
+            "cooldown_seconds": 30.0,
+            "max_background_cpu_percent": 10.0,
+            "observed_samples_percent": [
+              2.9,
+              2.7,
+              2.2
+            ],
+            "sample_interval_seconds": 1.0,
+            "samples_required": 3,
+            "wait_timeout_seconds": 120.0,
+            "waited_seconds": 3.0
+          },
+          "peak_process_tree_ram_bytes": 164249600,
+          "priority_class": "high",
+          "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+          "stdout_sha256": "695dddbb1faedcee6b7650e5a136540a4abe3ad1f93c172626a52efd40084589"
+        },
+        "engine": "llama.cpp",
+        "peak_process_tree_ram_bytes": 306544640,
+        "release": "b10066"
+      },
+      "schedule": {
+        "base_quant": "Q5_K_M",
+        "output_quant": "q8_0",
+        "protected_block": 11,
+        "protected_quant": "q8_0"
+      },
+      "schedule_fingerprint": "4543da60c63666aecfe5d18fd605590854ce4551b80ad39d1d2bea945a56581d"
+    }
+  ],
+  "champion": null,
+  "created_at_utc": "2026-07-18T12:11:11.756427+00:00",
+  "disk_guardrails": {
+    "before": {
+      "c_free_gib": 118.71024703979492,
+      "project_gib": 33.9146274458617
+    },
+    "final": {
+      "c_free_gib": 118.70853805541992,
+      "project_gib": 33.9146274458617
+    }
+  },
+  "historical_cross_runtime_uniform_int4": {
+    "artifact_bytes": 221066113,
+    "baseline_report": {
+      "bytes": 31901,
+      "path": "reports/baselines.json",
+      "sha256": "33fbb81323e0a1382dfd32ae9ea7fe68c134c7e422f456291e982e87a38d7a42"
+    },
+    "excluded_from_acceptance": true,
+    "kl_divergence": 2.011266987770796,
+    "perplexity": 362.08542727473974,
+    "reason": "different runtime and probe identity; retained only as historical context"
+  },
+  "immutable_snapshot": {
+    "bytes": 42212,
+    "path": "reports/tier1-gguf-immutable-520a63a32c4d254a59e1ebe57ecaa6a193d97a7bb46492aae3e20513d0e43446.json",
+    "sha256": "520a63a32c4d254a59e1ebe57ecaa6a193d97a7bb46492aae3e20513d0e43446"
+  },
+  "milestone": "M6-tier1-gguf-rescue-search",
+  "model": {
+    "block_count": 12,
+    "id": "EleutherAI/pythia-160m",
+    "revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+    "target_runtime": "llama.cpp-cpu"
+  },
+  "provenance": {
+    "config_snapshot": {
+      "base_logits_path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin",
+      "baseline_report_path": "reports/baselines.json",
+      "bench_path": "tools/llama.cpp/b10066/bin/llama-bench.exe",
+      "benchmark_cooldown_seconds": 30.0,
+      "binary_archive_path": "tools/llama.cpp/b10066/llama-b10066-bin-win-cpu-x64.zip",
+      "binary_archive_sha256": "c4edaaf7f06652e57dd5cf302e719bbc761117e823b6bb3fa34b89945fb32b5f",
+      "block_count": 12,
+      "candidate_root": "artifacts/search/tier1-gguf/candidates",
+      "chunks": 16,
+      "clean_cpu_interval_seconds": 1.0,
+      "clean_cpu_samples": 3,
+      "clean_cpu_wait_timeout_seconds": 120.0,
+      "context_tokens": 512,
+      "decode_new_tokens": 128,
+      "decode_prompt_tokens": 128,
+      "decode_repetitions": 11,
+      "imatrix_path": "artifacts/search/tier1-joint/reference/fitness-imatrix.gguf",
+      "imatrix_tool_path": "tools/llama.cpp/b10066/bin/llama-imatrix.exe",
+      "joint_output_path": "reports/tier1-joint.json",
+      "joint_root": "artifacts/search/tier1-joint",
+      "lockfile_path": "requirements/baselines-lock.txt",
+      "max_background_cpu_percent": 10.0,
+      "max_peak_ram_bytes": 8589934592,
+      "max_perplexity_degradation_percent": 10.0,
+      "model_id": "EleutherAI/pythia-160m",
+      "model_revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+      "output_path": "reports/tier1-gguf.json",
+      "perplexity_path": "tools/llama.cpp/b10066/bin/llama-perplexity.exe",
+      "probe_path": "artifacts/search/tier1-gguf/reference/fitness-probe.txt",
+      "quantizer_path": "tools/llama.cpp/b10066/bin/llama-quantize.exe",
+      "release": "b10066",
+      "release_commit": "86a9c79f866799eb0e7e89c03578ccfbcc5d808e",
+      "replay_relative_tolerance": 0.02,
+      "seed": 20260718,
+      "source_archive_path": "tools/llama.cpp/b10066/llama.cpp-b10066-source.zip",
+      "source_archive_sha256": "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9a6f3fbebb",
+      "source_path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf",
+      "structural_report_path": "reports/tier1-structure.json",
+      "threads": 6,
+      "uniform_root": "artifacts/search/tier1-gguf/uniform"
+    },
+    "evaluation_identity": "862ed0faff91249a9287b22d344543d6228673d410eddd8550c6e2359773e19e",
+    "evaluation_identity_components": {
+      "base_logits": {
+        "bytes": 410546068,
+        "path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin",
+        "sha256": "ed983f323c594ff008ea861b045ee9c5404880636223f2331ffab2861f5b7b64"
+      },
+      "binary_archive": {
+        "bytes": 18007237,
+        "path": "tools/llama.cpp/b10066/llama-b10066-bin-win-cpu-x64.zip",
+        "sha256": "c4edaaf7f06652e57dd5cf302e719bbc761117e823b6bb3fa34b89945fb32b5f"
+      },
+      "committed_baseline_report": {
+        "bytes": 31901,
+        "path": "reports/baselines.json",
+        "sha256": "33fbb81323e0a1382dfd32ae9ea7fe68c134c7e422f456291e982e87a38d7a42"
+      },
+      "config": {
+        "base_logits_path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin",
+        "baseline_report_path": "reports/baselines.json",
+        "bench_path": "tools/llama.cpp/b10066/bin/llama-bench.exe",
+        "benchmark_cooldown_seconds": 30.0,
+        "binary_archive_path": "tools/llama.cpp/b10066/llama-b10066-bin-win-cpu-x64.zip",
+        "binary_archive_sha256": "c4edaaf7f06652e57dd5cf302e719bbc761117e823b6bb3fa34b89945fb32b5f",
+        "block_count": 12,
+        "candidate_root": "artifacts/search/tier1-gguf/candidates",
+        "chunks": 16,
+        "clean_cpu_interval_seconds": 1.0,
+        "clean_cpu_samples": 3,
+        "clean_cpu_wait_timeout_seconds": 120.0,
+        "context_tokens": 512,
+        "decode_new_tokens": 128,
+        "decode_prompt_tokens": 128,
+        "decode_repetitions": 11,
+        "imatrix_path": "artifacts/search/tier1-joint/reference/fitness-imatrix.gguf",
+        "imatrix_tool_path": "tools/llama.cpp/b10066/bin/llama-imatrix.exe",
+        "joint_output_path": "reports/tier1-joint.json",
+        "joint_root": "artifacts/search/tier1-joint",
+        "lockfile_path": "requirements/baselines-lock.txt",
+        "max_background_cpu_percent": 10.0,
+        "max_peak_ram_bytes": 8589934592,
+        "max_perplexity_degradation_percent": 10.0,
+        "model_id": "EleutherAI/pythia-160m",
+        "model_revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+        "output_path": "reports/tier1-gguf.json",
+        "perplexity_path": "tools/llama.cpp/b10066/bin/llama-perplexity.exe",
+        "probe_path": "artifacts/search/tier1-gguf/reference/fitness-probe.txt",
+        "quantizer_path": "tools/llama.cpp/b10066/bin/llama-quantize.exe",
+        "release": "b10066",
+        "release_commit": "86a9c79f866799eb0e7e89c03578ccfbcc5d808e",
+        "replay_relative_tolerance": 0.02,
+        "seed": 20260718,
+        "source_archive_path": "tools/llama.cpp/b10066/llama.cpp-b10066-source.zip",
+        "source_archive_sha256": "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9a6f3fbebb",
+        "source_path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf",
+        "structural_report_path": "reports/tier1-structure.json",
+        "threads": 6,
+        "uniform_root": "artifacts/search/tier1-gguf/uniform"
+      },
+      "historical_cross_runtime_uniform_int4": {
+        "artifact_bytes": 221066113,
+        "kl_divergence": 2.011266987770796
+      },
+      "lockfile": {
+        "bytes": 1211,
+        "path": "requirements/baselines-lock.txt",
+        "sha256": "774dbaec5a5ac78d78c83ddf083311a645b62740adbdebfbb1e825a89ee86ab0"
+      },
+      "probe": {
+        "bytes": 36945,
+        "path": "artifacts/search/tier1-gguf/reference/fitness-probe.txt",
+        "sha256": "ddf4084e5567c5d4ff88f88c627961ddfb339ec96ffa27622ba92f3d59364583"
+      },
+      "same_runtime_uniform4": [
+        {
+          "artifact": {
+            "bytes": 103461056,
+            "path": "artifacts/search/tier1-gguf/uniform/q4_0/model.gguf",
+            "sha256": "7d5af16e7c2189f41cb0d571dd9186f5969ff0d8bfa2b1e0ce02d059b8915d27"
+          },
+          "perplexity": {
+            "elapsed_seconds": 5.83055140000215,
+            "kl_divergence": 0.368604,
+            "maximum_kl_divergence": 8.878206,
+            "peak_process_tree_ram_bytes": 328175616,
+            "perplexity": 127.705219,
+            "perplexity_degradation_percent": 40.898799999999994,
+            "perplexity_ratio": 1.408988,
+            "reference_perplexity": 90.636109,
+            "same_top_probability_percent": 59.069,
+            "stderr_sha256": "fc4e9116cb4b5a7487299fb3dc440914448a7d3a8bc09b008467295a080aa2da",
+            "stdout_sha256": "b09bbc0e41db4c03ff43516ae127ebcf30aef14635219f5f854b98cb8e27623e"
+          },
+          "runtime": {
+            "accepted": true,
+            "decode": {
+              "cpu_affinity": [
+                0,
+                2,
+                4,
+                6,
+                8,
+                10
+              ],
+              "decode_tok_per_s": 458.47767,
+              "decode_tokens": 128,
+              "elapsed_seconds": 3.664967600001546,
+              "load_guard": {
+                "accepted": true,
+                "accepted_window_percent": [
+                  5.6,
+                  1.8,
+                  3.5
+                ],
+                "cooldown_seconds": 30.0,
+                "max_background_cpu_percent": 10.0,
+                "observed_samples_percent": [
+                  5.6,
+                  1.8,
+                  3.5
+                ],
+                "sample_interval_seconds": 1.0,
+                "samples_required": 3,
+                "wait_timeout_seconds": 120.0,
+                "waited_seconds": 3.0
+              },
+              "peak_process_tree_ram_bytes": 186003456,
+              "priority_class": "high",
+              "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+              "stdout_sha256": "6fe55594aa7093b854c3e45d511914c3f7b48f4ac6ee0dd37fcb57425f7606c0"
+            },
+            "engine": "llama.cpp",
+            "peak_process_tree_ram_bytes": 328175616,
+            "release": "b10066"
+          },
+          "variant_id": "Q4_0"
+        },
+        {
+          "artifact": {
+            "bytes": 109847744,
+            "path": "artifacts/search/tier1-gguf/uniform/q4_k_m/model.gguf",
+            "sha256": "c6c0e175fc88c10c0fe057731a6bffefee4e22b04b4420ca7288af27d3d1c739"
+          },
+          "perplexity": {
+            "elapsed_seconds": 6.556409099997836,
+            "kl_divergence": 0.210799,
+            "maximum_kl_divergence": 3.927067,
+            "peak_process_tree_ram_bytes": 320995328,
+            "perplexity": 109.307228,
+            "perplexity_degradation_percent": 20.600100000000012,
+            "perplexity_ratio": 1.206001,
+            "reference_perplexity": 90.636109,
+            "same_top_probability_percent": 69.436,
+            "stderr_sha256": "f038272b8792befcbfac1cfc4bec4b96de04a19e5655efe9f54ee4f25894801e",
+            "stdout_sha256": "8095f43262bfe0d24f439aa1c60dd7492711d637423035ec70dc6507688cba8c"
+          },
+          "runtime": {
+            "accepted": true,
+            "decode": {
+              "cpu_affinity": [
+                0,
+                2,
+                4,
+                6,
+                8,
+                10
+              ],
+              "decode_tok_per_s": 414.022109,
+              "decode_tokens": 128,
+              "elapsed_seconds": 4.102208399999654,
+              "load_guard": {
+                "accepted": true,
+                "accepted_window_percent": [
+                  9.3,
+                  3.5,
+                  3.8
+                ],
+                "cooldown_seconds": 30.0,
+                "max_background_cpu_percent": 10.0,
+                "observed_samples_percent": [
+                  12.0,
+                  12.8,
+                  6.1,
+                  10.4,
+                  9.3,
+                  3.5,
+                  3.8
+                ],
+                "sample_interval_seconds": 1.0,
+                "samples_required": 3,
+                "wait_timeout_seconds": 120.0,
+                "waited_seconds": 7.0
+              },
+              "peak_process_tree_ram_bytes": 178524160,
+              "priority_class": "high",
+              "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+              "stdout_sha256": "a66cd4d7508812fab053b1dd4d9d5d9754dcbe559f7513b223a30607543054db"
+            },
+            "engine": "llama.cpp",
+            "peak_process_tree_ram_bytes": 320995328,
+            "release": "b10066"
+          },
+          "variant_id": "Q4_K_M"
+        }
+      ],
+      "source": {
+        "bytes": 326665632,
+        "path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf",
+        "sha256": "0f55c54f67a71e7bbca51cd76d8f90d457e6279e0f01c69df5324c6c7ed24605"
+      },
+      "source_archive": {
+        "bytes": 37506477,
+        "path": "tools/llama.cpp/b10066/llama.cpp-b10066-source.zip",
+        "sha256": "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9a6f3fbebb"
+      },
+      "structural_search_report": {
+        "bytes": 4246,
+        "path": "reports/tier1-structure.json",
+        "sha256": "6047ec792d01996a08d680463488d5c35161aeaa9b8a4a58853dbfca455a42a9"
+      }
+    },
+    "git_commit": "e17fd860f8672aa54ab8c5844a66850e9b31cb50",
+    "seed": 20260718
+  },
+  "reference": {
+    "base_logits": {
+      "bytes": 410546068,
+      "path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16-logits.bin",
+      "sha256": "ed983f323c594ff008ea861b045ee9c5404880636223f2331ffab2861f5b7b64"
+    },
+    "fp16_decode": {
+      "cpu_affinity": [
+        0,
+        2,
+        4,
+        6,
+        8,
+        10
+      ],
+      "decode_tok_per_s": 161.70779,
+      "decode_tokens": 128,
+      "elapsed_seconds": 9.65693860000465,
+      "load_guard": {
+        "accepted": true,
+        "accepted_window_percent": [
+          1.7,
+          1.6,
+          2.7
+        ],
+        "cooldown_seconds": 30.0,
+        "max_background_cpu_percent": 10.0,
+        "observed_samples_percent": [
+          1.7,
+          1.6,
+          2.7
+        ],
+        "sample_interval_seconds": 1.0,
+        "samples_required": 3,
+        "wait_timeout_seconds": 120.0,
+        "waited_seconds": 3.0
+      },
+      "peak_process_tree_ram_bytes": 311357440,
+      "priority_class": "high",
+      "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+      "stdout_sha256": "dc524c22d87eff154d30b45cc813e678de11a1151da7158610e5e53d09c92d21"
+    },
+    "probe": {
+      "bytes": 36945,
+      "path": "artifacts/search/tier1-gguf/reference/fitness-probe.txt",
+      "sha256": "ddf4084e5567c5d4ff88f88c627961ddfb339ec96ffa27622ba92f3d59364583"
+    },
+    "source_fp16": {
+      "bytes": 326665632,
+      "path": "artifacts/search/tier1-gguf/reference/pythia-160m-f16.gguf",
+      "sha256": "0f55c54f67a71e7bbca51cd76d8f90d457e6279e0f01c69df5324c6c7ed24605"
+    }
+  },
+  "same_runtime_uniform4": {
+    "comparators": [
+      {
+        "artifact": {
+          "bytes": 103461056,
+          "path": "artifacts/search/tier1-gguf/uniform/q4_0/model.gguf",
+          "sha256": "7d5af16e7c2189f41cb0d571dd9186f5969ff0d8bfa2b1e0ce02d059b8915d27"
+        },
+        "perplexity": {
+          "elapsed_seconds": 5.83055140000215,
+          "kl_divergence": 0.368604,
+          "maximum_kl_divergence": 8.878206,
+          "peak_process_tree_ram_bytes": 328175616,
+          "perplexity": 127.705219,
+          "perplexity_degradation_percent": 40.898799999999994,
+          "perplexity_ratio": 1.408988,
+          "reference_perplexity": 90.636109,
+          "same_top_probability_percent": 59.069,
+          "stderr_sha256": "fc4e9116cb4b5a7487299fb3dc440914448a7d3a8bc09b008467295a080aa2da",
+          "stdout_sha256": "b09bbc0e41db4c03ff43516ae127ebcf30aef14635219f5f854b98cb8e27623e"
+        },
+        "quantization": {
+          "elapsed_seconds": 0.8698026999991271,
+          "manual_override_count": 0,
+          "quant_type": "Q4_0",
+          "stderr_sha256": "70009d074401e7da9511ff2822a308681b3ba32f9e5f8240ab5304d573c073f2",
+          "stdout_sha256": "34f3e9cf9f2788ddabbc88dbe7f9a3b452bf0fb0273cdea69b0af81109b330dd"
+        },
+        "runtime": {
+          "accepted": true,
+          "decode": {
+            "cpu_affinity": [
+              0,
+              2,
+              4,
+              6,
+              8,
+              10
+            ],
+            "decode_tok_per_s": 458.47767,
+            "decode_tokens": 128,
+            "elapsed_seconds": 3.664967600001546,
+            "load_guard": {
+              "accepted": true,
+              "accepted_window_percent": [
+                5.6,
+                1.8,
+                3.5
+              ],
+              "cooldown_seconds": 30.0,
+              "max_background_cpu_percent": 10.0,
+              "observed_samples_percent": [
+                5.6,
+                1.8,
+                3.5
+              ],
+              "sample_interval_seconds": 1.0,
+              "samples_required": 3,
+              "wait_timeout_seconds": 120.0,
+              "waited_seconds": 3.0
+            },
+            "peak_process_tree_ram_bytes": 186003456,
+            "priority_class": "high",
+            "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+            "stdout_sha256": "6fe55594aa7093b854c3e45d511914c3f7b48f4ac6ee0dd37fcb57425f7606c0"
+          },
+          "engine": "llama.cpp",
+          "peak_process_tree_ram_bytes": 328175616,
+          "release": "b10066"
+        },
+        "variant_id": "Q4_0"
+      },
+      {
+        "artifact": {
+          "bytes": 109847744,
+          "path": "artifacts/search/tier1-gguf/uniform/q4_k_m/model.gguf",
+          "sha256": "c6c0e175fc88c10c0fe057731a6bffefee4e22b04b4420ca7288af27d3d1c739"
+        },
+        "perplexity": {
+          "elapsed_seconds": 6.556409099997836,
+          "kl_divergence": 0.210799,
+          "maximum_kl_divergence": 3.927067,
+          "peak_process_tree_ram_bytes": 320995328,
+          "perplexity": 109.307228,
+          "perplexity_degradation_percent": 20.600100000000012,
+          "perplexity_ratio": 1.206001,
+          "reference_perplexity": 90.636109,
+          "same_top_probability_percent": 69.436,
+          "stderr_sha256": "f038272b8792befcbfac1cfc4bec4b96de04a19e5655efe9f54ee4f25894801e",
+          "stdout_sha256": "8095f43262bfe0d24f439aa1c60dd7492711d637423035ec70dc6507688cba8c"
+        },
+        "quantization": {
+          "elapsed_seconds": 2.497184300002118,
+          "manual_override_count": 0,
+          "quant_type": "Q4_K_M",
+          "stderr_sha256": "ac0c7cd883470db1136817ed5114d611f91626b5470a0d4448b852bbcfc08cc3",
+          "stdout_sha256": "f76c36005e8c32b1dce4dca8f8aa7f3ca0042630a40a29315cafd6f9042d8641"
+        },
+        "runtime": {
+          "accepted": true,
+          "decode": {
+            "cpu_affinity": [
+              0,
+              2,
+              4,
+              6,
+              8,
+              10
+            ],
+            "decode_tok_per_s": 414.022109,
+            "decode_tokens": 128,
+            "elapsed_seconds": 4.102208399999654,
+            "load_guard": {
+              "accepted": true,
+              "accepted_window_percent": [
+                9.3,
+                3.5,
+                3.8
+              ],
+              "cooldown_seconds": 30.0,
+              "max_background_cpu_percent": 10.0,
+              "observed_samples_percent": [
+                12.0,
+                12.8,
+                6.1,
+                10.4,
+                9.3,
+                3.5,
+                3.8
+              ],
+              "sample_interval_seconds": 1.0,
+              "samples_required": 3,
+              "wait_timeout_seconds": 120.0,
+              "waited_seconds": 7.0
+            },
+            "peak_process_tree_ram_bytes": 178524160,
+            "priority_class": "high",
+            "stderr_sha256": "a6cb172c27b9fd4424867709054081b04def56e23420175bc10571a16d31742d",
+            "stdout_sha256": "a66cd4d7508812fab053b1dd4d9d5d9754dcbe559f7513b223a30607543054db"
+          },
+          "engine": "llama.cpp",
+          "peak_process_tree_ram_bytes": 320995328,
+          "release": "b10066"
+        },
+        "variant_id": "Q4_K_M"
+      }
+    ],
+    "protocol": "identical-llama.cpp-toolchain-probe-logits-and-runtime"
+  },
+  "schema_version": 2,
+  "search": {
+    "base_quant": "Q5_K_M",
+    "candidate_count": 12,
+    "method": "exhaustive-single-protected-block",
+    "output_quant": "q8_0",
+    "protected_quant": "q8_0",
+    "selection_axis": "frozen-full-fitness-after-hard-gates",
+    "structural_evidence": {
+      "bytes": 4246,
+      "path": "reports/tier1-structure.json",
+      "sha256": "6047ec792d01996a08d680463488d5c35161aeaa9b8a4a58853dbfca455a42a9"
+    }
+  },
+  "status": "gate-failed",
+  "toolchain": {
+    "commit": "86a9c79f866799eb0e7e89c03578ccfbcc5d808e",
+    "receipts": {
+      "bench": {
+        "bytes": 9216,
+        "path": "tools/llama.cpp/b10066/bin/llama-bench.exe",
+        "sha256": "4d8b42ba9966e06ee6f4d16e334ada667f47b76c7bfae527b329211ef7510ab9"
+      },
+      "binary_archive": {
+        "bytes": 18007237,
+        "path": "tools/llama.cpp/b10066/llama-b10066-bin-win-cpu-x64.zip",
+        "sha256": "c4edaaf7f06652e57dd5cf302e719bbc761117e823b6bb3fa34b89945fb32b5f"
+      },
+      "perplexity": {
+        "bytes": 9216,
+        "path": "tools/llama.cpp/b10066/bin/llama-perplexity.exe",
+        "sha256": "c9204c5e70642ec09522e5a9099764994ff9f9731d892f1ecdc215434dcf64ed"
+      },
+      "quantizer": {
+        "bytes": 9216,
+        "path": "tools/llama.cpp/b10066/bin/llama-quantize.exe",
+        "sha256": "a28569df1d148cbf4572d9798808502b5d5b1b37ae5fe498decc0e85630c3ce5"
+      },
+      "source_archive": {
+        "bytes": 37506477,
+        "path": "tools/llama.cpp/b10066/llama.cpp-b10066-source.zip",
+        "sha256": "cc6da5581e176f5f1e4a4a236babdd8df36fde16567b27cb9831ea9a6f3fbebb"
+      }
+    },
+    "release": "b10066"
+  }
+}

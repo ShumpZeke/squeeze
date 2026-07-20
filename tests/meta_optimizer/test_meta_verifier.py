@@ -4,7 +4,11 @@ import pytest
 
 from squeeze.genome import Schedule
 from squeeze.search.tier1 import INT4_128, INT4_256, build_schedule, pythia_weight_layout
-from squeeze.verify.meta_optimizer import validate_active_metrics, validate_replay_metrics
+from squeeze.verify.meta_optimizer import (
+    validate_active_metrics,
+    validate_replay_metrics,
+    validate_scorer_predictions,
+)
 
 
 def _evaluation(arm: str, fitness: float) -> dict:
@@ -163,3 +167,22 @@ def test_replay_validator_recomputes_samples_summaries_and_comparison() -> None:
     report["candidates"][0]["samples"][0]["fitness"] += 0.01
     with pytest.raises(ValueError, match="sample fitness"):
         validate_replay_metrics(report)
+
+
+def test_scorer_prediction_validator_recomputes_recorded_scores() -> None:
+    learned = _evaluation("learned", 1.2)
+    random = _evaluation("matched-random", 1.0)
+    learned.update({"predicted_fitness": 0.8, "predicted_uncertainty": 0.1})
+    random.update({"predicted_fitness": 0.4, "predicted_uncertainty": 0.2})
+
+    class StaticScorer:
+        def score_many(self, action_tokens):
+            assert len(action_tokens) == 2
+            return ((0.8, 0.1), (0.4, 0.2))
+
+    report = {"evaluations": [learned, random]}
+    validate_scorer_predictions(report, StaticScorer())
+
+    learned["predicted_fitness"] = 0.7
+    with pytest.raises(ValueError, match="predicted fitness"):
+        validate_scorer_predictions(report, StaticScorer())

@@ -110,7 +110,7 @@ Validation:
 
 ## M6 - Tier 1 whole-model search
 
-Status: in progress
+Status: in progress; the tested ONNX and single-protected-block GGUF families fail the fair same-runtime gate, while Pass E's required whole-block-drop joint space and strong dynamic baseline are still being implemented before any broad highest-risk-assumption verdict
 
 Acceptance criteria:
 
@@ -125,14 +125,46 @@ Acceptance criteria:
 Validation:
 
 ```powershell
-py -3.12 -m pytest tests/search tests/checkpoint -x
-py -3.12 -m squeeze.run --config configs/tier1-pythia-160m.toml --resume
-py -3.12 -m squeeze.verify.tier1 reports/tier1.json
+& .\.venv\Scripts\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m squeeze.search.tier1_structure_report --source reports\tier1.json --output reports\tier1-structure.json
+& .\.venv\Scripts\python.exe -m squeeze.search.tier1_gguf_pipeline --config configs\tier1-gguf-pythia-160m.toml
+& .\.venv\Scripts\python.exe -m squeeze.verify.tier1_gguf reports\tier1-gguf.json --config configs\tier1-gguf-pythia-160m.toml
+```
+
+The last two commands intentionally exit `2` when the evidence is valid but the tested family is not accepted. The current report has `status = gate-failed`, `champion = null`, and an empty eligible set. Q4_0 and Q4_K_M are generated and measured with the same llama.cpp release, source, probe, saved FP16 logits, thread count, CPU runtime, and clean-load guard as every candidate. All 12 single-protected-block schedules pass the 10% perplexity cap but are larger than both uniform-4 comparators, so none Pareto-dominates a fair baseline. This is a family-level negative result, not yet the broad Pass-E kill-test verdict. See `reports/M6_TIER1_FAILURE.md`.
+
+## M6L - Learned schedule meta-optimizer
+
+Status: bootstrap accepted on the pinned Pythia-160M Stage-1 evaluator; cross-model and full Tier-1 quality promotion remain pending
+
+Acceptance criteria:
+
+- Canonical trajectory rows bind source/hash/pointer, evaluator identity, lineage, action schedule, raw outcomes, label masks, and reward components.
+- Train/validation/test assignment is grouped by lineage root; active children inherit their parent's split.
+- The schedule-native Transformer learns metric/ranking targets on CUDA, uses synthetic schedules only for legality/reconstruction labels, and writes atomic checkpoints with exact resume.
+- Model-size and objective choices are decided by measured multi-seed tournaments rather than parameter count.
+- A learned proposal batch beats equal-budget random mutation and the unchanged historical local-LLM arm under the real evaluator, then survives repeated alternating replay and independent static verification.
+- No cross-model claim is allowed until an outer test contains an unseen model revision or architecture; no DPO/IQL/SAC/PPO promotion is allowed before 250 unique real evaluations.
+
+Current receipt:
+
+- The dataset grew from 45 to 77 real observations while preserving the original 7 validation and 7 test lineage groups.
+- The promoted Round-2 ensemble contains three independent 4M replicas. Its best learned proposal scored `0.937129952`, beating matched random `0.919110636` and historical local LLM `0.885966706`.
+- Five alternating replays per arm produced median learned fitness `0.926730255` versus random `0.802620327`; all ten KL values were stable and the learned all-pairs win rate was `0.8`.
+- Round 1, Round 3, validation weighting, and a six-run rank-heavy tournament were retained as negative evidence. None supersedes the Round-2 champion.
+- The claim remains a one-model Stage-1 bootstrap. M7 and M8 stay blocked.
+
+Validation:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m squeeze.verify.meta_optimizer reports\meta-optimizer-active-round2.json
+& .\.venv\Scripts\python.exe -m squeeze.verify.meta_optimizer reports\meta-optimizer-replay-round2.json
 ```
 
 ## M7 - Tier 2 real export
 
-Status: pending
+Status: blocked by the failed M6/Tier 1 acceptance gate; not started
 
 Acceptance criteria:
 
@@ -150,7 +182,7 @@ py -3.12 -m squeeze.verify.tier2 artifacts/tier2/manifest.json
 
 ## M8 - Tier 3 low-end-PC target
 
-Status: pending
+Status: blocked by the failed M6/Tier 1 acceptance gate; no 3B-7B model was downloaded or run
 
 Acceptance criteria:
 

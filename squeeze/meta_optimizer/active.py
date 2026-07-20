@@ -25,6 +25,7 @@ from squeeze.eval.tier0 import (
 from squeeze.genome import Schedule
 from squeeze.meta_optimizer.proposer import (
     CheckpointEnsemble,
+    ClassicalScheduleEnsemble,
     select_active_candidates,
 )
 from squeeze.search.pipeline import PROJECT_ROOT, REFERENCE_MODEL, _disk_guardrail
@@ -84,6 +85,51 @@ def compare_active_results(
     }
 
 
+def rank_active_parents(
+    *,
+    source_evaluations: Sequence[dict[str, object]],
+    prior_reports: Sequence[dict[str, object]],
+    count: int = 3,
+) -> tuple[dict[str, object], ...]:
+    if count < 1:
+        raise ValueError("active parent count must be positive")
+    by_fingerprint: dict[str, dict[str, object]] = {}
+    candidates: list[object] = list(source_evaluations)
+    for report in prior_reports:
+        evaluations = report.get("evaluations")
+        if not isinstance(evaluations, list):
+            raise ValueError("prior active report has invalid evaluations")
+        candidates.extend(evaluations)
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ValueError("active parent candidate is not an object")
+        schedule_payload = candidate.get("schedule")
+        metrics = candidate.get("metrics")
+        if not isinstance(schedule_payload, dict) or not isinstance(metrics, dict):
+            raise ValueError("active parent candidate is incomplete")
+        schedule = Schedule.from_dict(schedule_payload)
+        fingerprint = schedule.fingerprint()
+        if fingerprint != candidate.get("schedule_fingerprint"):
+            raise ValueError("active parent schedule fingerprint mismatch")
+        fitness = float(metrics.get("fitness", math.nan))
+        if not math.isfinite(fitness):
+            raise ValueError("active parent fitness is non-finite")
+        previous = by_fingerprint.get(fingerprint)
+        if previous is None or fitness > float(previous["metrics"]["fitness"]):
+            by_fingerprint[fingerprint] = candidate
+    ranked = sorted(
+        by_fingerprint.values(),
+        key=lambda item: (
+            float(item["metrics"]["fitness"]),
+            str(item["schedule_fingerprint"]),
+        ),
+        reverse=True,
+    )
+    if len(ranked) < count:
+        raise ValueError("active search has fewer unique parents than requested")
+    return tuple(ranked[:count])
+
+
 def summarize_replay(
     *,
     learned_fitness: Sequence[float],
@@ -138,6 +184,9 @@ def run_active_evaluation(
     ensemble_weighting: str = "uniform",
     exploit_count: int | None = None,
     uncertainty_count: int | None = None,
+    scorer_kind: str = "transformer",
+    classical_seed: int = 1745,
+    classical_tree_count: int = 800,
 ) -> dict[str, Any]:
     _require_reproducible_git_state()
     config_path = _inside_project(config_path)
@@ -158,30 +207,48 @@ def run_active_evaluation(
     evaluations = source_report.get("evaluations")
     if not isinstance(evaluations, list) or not evaluations:
         raise ValueError("active source report has no evaluations")
+    prior_reports = [json.loads(path.read_text(encoding="utf-8")) for path in prior_paths]
+    ranked_parents = rank_active_parents(
+        source_evaluations=tuple(evaluations),
+        prior_reports=tuple(prior_reports),
+    )
+    parents = tuple(Schedule.from_dict(item["schedule"]) for item in ranked_parents)
+    if scorer_kind == "transformer":
+        if not run_dirs:
+            raise ValueError("transformer scorer requires at least one ensemble run")
+        scorer = CheckpointEnsemble(
+            run_dirs=run_dirs,
+            dataset_path=dataset_path,
+            manifest_path=manifest_path,
+            device="cpu",
+            weighting=ensemble_weighting,
+        )
+        resolved_weighting = ensemble_weighting
+        scorer_descriptor: dict[str, object] = {
+            "kind": "transformer-checkpoint-ensemble-v1",
+            "weighting": resolved_weighting,
+            "member_count": len(run_dirs),
+        }
+    elif scorer_kind == "classical":
+        if run_dirs:
+            raise ValueError("classical scorer does not accept transformer ensemble runs")
+        scorer = ClassicalScheduleEnsemble(
+            dataset_path=dataset_path,
+            manifest_path=manifest_path,
+            seed=classical_seed,
+            tree_count=classical_tree_count,
+        )
+        resolved_weighting = "standardized-uniform"
+        scorer_descriptor = scorer.descriptor()
+    else:
+        raise ValueError(f"unknown active scorer kind: {scorer_kind}")
     existing_fingerprints = {
         str(evaluation["schedule_fingerprint"]) for evaluation in evaluations
     }
-    ranked_parents = sorted(
-        evaluations,
-        key=lambda evaluation: (
-            float(evaluation["metrics"]["fitness"]),
-            str(evaluation["schedule_fingerprint"]),
-        ),
-        reverse=True,
-    )[:3]
-    parents = tuple(Schedule.from_dict(item["schedule"]) for item in ranked_parents)
-    scorer = CheckpointEnsemble(
-        run_dirs=run_dirs,
-        dataset_path=dataset_path,
-        manifest_path=manifest_path,
-        device="cpu",
-        weighting=ensemble_weighting,
-    )
     existing_fingerprints.update(
         str(row.get("action", {}).get("schedule_fingerprint") or "")
         for row in scorer.data.rows
     )
-    prior_reports = [json.loads(path.read_text(encoding="utf-8")) for path in prior_paths]
     prior_random_fitness: list[float] = []
     for prior_report in prior_reports:
         for evaluation in prior_report.get("evaluations", []):
@@ -316,22 +383,25 @@ def run_active_evaluation(
         historical_local_llm_fitness=max(historical_llm),
         prior_active_random_fitness=tuple(prior_random_fitness),
     )
-    ensemble_receipts = []
-    for run_dir, member_weight in zip(run_dirs, scorer.member_weights, strict=True):
-        report_path = run_dir / "report.json"
-        latest_path = run_dir / "latest.json"
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        ensemble_receipts.append(
-            {
-                "run_dir": run_dir.relative_to(PROJECT_ROOT).as_posix(),
-                "report": _receipt(report_path),
-                "latest": _receipt(latest_path),
-                "model_tensor_sha256": report["model_tensor_sha256"],
-                "seed": report["config"]["training"]["seed"],
-                "arm": report["arm"],
-                "weight": member_weight,
-            }
-        )
+    ensemble_receipts: list[dict[str, object]] = []
+    if scorer_kind == "transformer":
+        for run_dir, member_weight in zip(run_dirs, scorer.member_weights, strict=True):
+            report_path = run_dir / "report.json"
+            latest_path = run_dir / "latest.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            ensemble_receipts.append(
+                {
+                    "run_dir": run_dir.relative_to(PROJECT_ROOT).as_posix(),
+                    "report": _receipt(report_path),
+                    "latest": _receipt(latest_path),
+                    "model_tensor_sha256": report["model_tensor_sha256"],
+                    "seed": report["config"]["training"]["seed"],
+                    "arm": report["arm"],
+                    "weight": member_weight,
+                }
+            )
+    else:
+        ensemble_receipts = list(scorer_descriptor["members"])
     immutable_payload: dict[str, Any] = {
         "schema_version": 1,
         "milestone": "M6L-learned-active-bootstrap",
@@ -355,14 +425,17 @@ def run_active_evaluation(
             "source_fp16": source_fp16,
             "reference_tok_per_s": reference_tok_per_s,
         },
+        "scorer": scorer_descriptor,
         "ensemble": ensemble_receipts,
         "selection": {
             "learned_budget": learned_budget,
             "matched_random_budget": random_budget,
             "parent_fingerprints": [item["schedule_fingerprint"] for item in ranked_parents],
+            "parent_policy": "rolling-best-source-and-prior-active",
             "policy": "explicit-exploit-uncertainty-remainder-novelty",
             "role_counts": role_counts,
-            "ensemble_weighting": ensemble_weighting,
+            "ensemble_weighting": resolved_weighting,
+            "scorer_kind": scorer_kind,
         },
         "evaluations": measured,
         "comparison": comparison,
@@ -387,7 +460,7 @@ def main() -> int:
     parser.add_argument("--source-report", type=Path, required=True)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--ensemble-run", type=Path, action="append", required=True)
+    parser.add_argument("--ensemble-run", type=Path, action="append", default=[])
     parser.add_argument("--prior-active-report", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--learned-budget", type=int, default=4)
@@ -400,6 +473,13 @@ def main() -> int:
         choices=("uniform", "validation-softmax"),
         default="uniform",
     )
+    parser.add_argument(
+        "--scorer",
+        choices=("transformer", "classical"),
+        default="transformer",
+    )
+    parser.add_argument("--classical-seed", type=int, default=1745)
+    parser.add_argument("--classical-tree-count", type=int, default=800)
     args = parser.parse_args()
     report = run_active_evaluation(
         config_path=args.config,
@@ -415,6 +495,9 @@ def main() -> int:
         ensemble_weighting=args.ensemble_weighting,
         exploit_count=args.exploit_count,
         uncertainty_count=args.uncertainty_count,
+        scorer_kind=args.scorer,
+        classical_seed=args.classical_seed,
+        classical_tree_count=args.classical_tree_count,
     )
     print(json.dumps({"status": report["status"], "comparison": report["comparison"]}, indent=2))
     return 0 if report["comparison"]["accepted"] else 2

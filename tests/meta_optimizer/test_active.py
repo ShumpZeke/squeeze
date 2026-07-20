@@ -1,7 +1,8 @@
 import pytest
 
-from squeeze.meta_optimizer.active import compare_active_results
+from squeeze.meta_optimizer.active import compare_active_results, rank_active_parents
 from squeeze.meta_optimizer.replay import summarize_replay
+from squeeze.search.tier1 import INT4_128, INT4_256, INT8, build_schedule, pythia_weight_layout
 
 
 def test_active_comparison_requires_strict_win_over_both_baselines() -> None:
@@ -75,3 +76,41 @@ def test_replay_summary_rejects_missing_or_nonfinite_values(
             learned_fitness=learned,
             matched_random_fitness=matched_random,
         )
+
+
+def test_active_parent_ranking_includes_prior_round_winners() -> None:
+    paths = sorted(pythia_weight_layout())
+
+    def schedule(first):
+        assignments = {path: INT4_256 for path in paths}
+        assignments[paths[0]] = first
+        return build_schedule(assignments)
+
+    source_low = schedule(INT4_128)
+    source_mid = schedule(INT8)
+    prior_best_assignments = {path: INT4_128 for path in paths}
+    prior_best_assignments[paths[0]] = INT8
+    prior_best = build_schedule(prior_best_assignments)
+
+    def evaluation(candidate, fitness):
+        return {
+            "schedule": candidate.canonical_dict(),
+            "schedule_fingerprint": candidate.fingerprint(),
+            "metrics": {"fitness": fitness},
+        }
+
+    ranked = rank_active_parents(
+        source_evaluations=(
+            evaluation(source_low, 0.80),
+            evaluation(source_mid, 0.90),
+        ),
+        prior_reports=(
+            {"evaluations": [evaluation(prior_best, 0.98)]},
+        ),
+        count=2,
+    )
+
+    assert [item["schedule_fingerprint"] for item in ranked] == [
+        prior_best.fingerprint(),
+        source_mid.fingerprint(),
+    ]

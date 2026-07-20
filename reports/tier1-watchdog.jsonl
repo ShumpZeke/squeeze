@@ -1,0 +1,13 @@
+{"at_utc": "2026-07-18T08:37:06.845006+00:00", "checkpoint_signature": null, "command": [".\\.venv\\Scripts\\python.exe", "-m", "squeeze.run", "--config", "configs\\tier1-pythia-160m.toml", "--resume"], "event": "started", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:38:21.857831+00:00", "checkpoint_signature": [1784363898554287200, 273756], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:38:41.865746+00:00", "checkpoint_signature": [1784363917973831500, 367280], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:39:01.873432+00:00", "checkpoint_signature": [1784363941569955400, 461775], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:39:26.879930+00:00", "checkpoint_signature": [1784363963628321900, 533286], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:39:51.885116+00:00", "checkpoint_signature": [1784363988750592000, 604804], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:40:21.891160+00:00", "checkpoint_signature": [1784364021594133600, 700184], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:40:56.897220+00:00", "checkpoint_signature": [1784364055370684000, 794458], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:41:31.902779+00:00", "checkpoint_signature": [1784364089639119100, 888234], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:42:06.914308+00:00", "checkpoint_signature": [1784364121913730600, 981486], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:42:21.930408+00:00", "checkpoint_signature": [1784364139885637700, 1028636], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T08:42:46.938210+00:00", "checkpoint_signature": [1784364163514242500, 1075445], "event": "checkpoint-progress", "pid": 18448, "restart_count": 0}
+{"at_utc": "2026-07-18T09:04:07.120997+00:00", "checkpoint_signature": [1784364163514242500, 1075445], "event": "completed", "pid": 18448, "restart_count": 0, "returncode": 0}

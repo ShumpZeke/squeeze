@@ -6,7 +6,12 @@ from pathlib import Path
 import random
 from typing import Mapping, Protocol, Sequence
 
+import numpy as np
+import sklearn
 import torch
+from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
+from sklearn.linear_model import RidgeCV
+from sklearn.preprocessing import OneHotEncoder
 
 from squeeze.genome import Schedule
 from squeeze.meta_optimizer.model import MetaOptimizerModel
@@ -193,6 +198,169 @@ class CheckpointEnsemble:
             (float(means[index].cpu()), float(uncertainty[index].cpu()))
             for index in range(len(action_tokens))
         )
+
+
+class ClassicalScheduleEnsemble:
+    """Deterministic standardized ensemble for small tabular schedule datasets."""
+
+    KIND = "classical-standardized-ensemble-v1"
+    RIDGE_ALPHAS = tuple(float(value) for value in np.logspace(-3, 3, 13))
+
+    def __init__(
+        self,
+        *,
+        dataset_path: Path,
+        manifest_path: Path,
+        seed: int = 1745,
+        tree_count: int = 800,
+    ) -> None:
+        if tree_count < 1:
+            raise ValueError("classical tree_count must be positive")
+        self.seed = int(seed)
+        self.tree_count = int(tree_count)
+        self.data, self.dataset_sha256 = _load_data(
+            dataset_path,
+            manifest_path,
+            fitness_aggregation="minimum-by-action",
+        )
+        grouped: dict[tuple[str, ...], float] = {}
+        for index in self.data.by_split["train"]:
+            if not self.data.fitness_mask[index]:
+                continue
+            tokens = tuple(str(token) for token in self.data.rows[index]["action_tokens"])
+            value = float(self.data.fitness[index])
+            grouped[tokens] = min(grouped.get(tokens, value), value)
+        if len(grouped) < 10:
+            raise ValueError("classical scorer requires at least 10 unique training actions")
+
+        training_tokens = tuple(sorted(grouped))
+        training_actions = self._encode(training_tokens)
+        targets = np.asarray([grouped[tokens] for tokens in training_tokens], dtype=np.float64)
+        positive = targets > 0.0
+        if int(positive.sum()) < 5:
+            raise ValueError("classical scorer requires at least 5 positive training actions")
+
+        categories = [np.arange(len(self.data.vocab), dtype=np.int64)] * self.data.max_nodes
+        self.one_hot = OneHotEncoder(
+            categories=categories,
+            handle_unknown="ignore",
+            sparse_output=False,
+            dtype=np.float64,
+        )
+        one_hot_actions = self.one_hot.fit_transform(training_actions)
+        self.ridge = RidgeCV(alphas=self.RIDGE_ALPHAS, cv=5).fit(
+            one_hot_actions[positive],
+            targets[positive],
+        )
+        self.random_forest = RandomForestRegressor(
+            n_estimators=self.tree_count,
+            min_samples_leaf=2,
+            max_features=0.7,
+            random_state=self.seed,
+            n_jobs=-1,
+        ).fit(training_actions, targets)
+        self.extra_trees = ExtraTreesRegressor(
+            n_estimators=self.tree_count,
+            min_samples_leaf=2,
+            max_features=1.0,
+            random_state=self.seed,
+            n_jobs=-1,
+        ).fit(training_actions, targets)
+        self.models = (
+            ("positive-ridgecv", self.ridge, "one-hot"),
+            ("random-forest", self.random_forest, "ordinal"),
+            ("extra-trees", self.extra_trees, "ordinal"),
+        )
+        self.calibration: tuple[tuple[float, float], ...] = tuple(
+            self._calibration(model, representation, training_actions, one_hot_actions)
+            for _, model, representation in self.models
+        )
+        self.training_rows = len(self.data.by_split["train"])
+        self.unique_training_actions = len(grouped)
+        self.positive_training_actions = int(positive.sum())
+        self.member_weights = tuple(1.0 / len(self.models) for _ in self.models)
+
+    def _encode(self, action_tokens: Sequence[tuple[str, ...]]) -> np.ndarray:
+        actions = np.zeros((len(action_tokens), self.data.max_nodes), dtype=np.int64)
+        for row, tokens in enumerate(action_tokens):
+            if len(tokens) > self.data.max_nodes:
+                raise ValueError("candidate exceeds the trained node count")
+            try:
+                actions[row, : len(tokens)] = [self.data.vocab[token] for token in tokens]
+            except KeyError as exc:
+                raise ValueError(f"candidate contains unseen action {exc.args[0]!r}") from exc
+        return actions
+
+    @staticmethod
+    def _calibration(
+        model: object,
+        representation: str,
+        ordinal_actions: np.ndarray,
+        one_hot_actions: np.ndarray,
+    ) -> tuple[float, float]:
+        inputs = one_hot_actions if representation == "one-hot" else ordinal_actions
+        predictions = np.asarray(model.predict(inputs), dtype=np.float64)
+        mean = float(predictions.mean())
+        scale = float(predictions.std())
+        return mean, scale if scale > 1e-8 else 1.0
+
+    def score_many(
+        self, action_tokens: Sequence[tuple[str, ...]]
+    ) -> tuple[tuple[float, float], ...]:
+        if not action_tokens:
+            return ()
+        ordinal_actions = self._encode(action_tokens)
+        one_hot_actions = self.one_hot.transform(ordinal_actions)
+        standardized: list[np.ndarray] = []
+        for (_, model, representation), (mean, scale) in zip(
+            self.models, self.calibration, strict=True
+        ):
+            inputs = one_hot_actions if representation == "one-hot" else ordinal_actions
+            predictions = np.asarray(model.predict(inputs), dtype=np.float64)
+            standardized.append((predictions - mean) / scale)
+        stacked = np.stack(standardized)
+        means = stacked.mean(axis=0)
+        uncertainty = stacked.std(axis=0)
+        return tuple(
+            (float(means[index]), float(uncertainty[index]))
+            for index in range(len(action_tokens))
+        )
+
+    def descriptor(self) -> dict[str, object]:
+        members = []
+        for (name, _, representation), (mean, scale), weight in zip(
+            self.models, self.calibration, self.member_weights, strict=True
+        ):
+            member: dict[str, object] = {
+                "name": name,
+                "representation": representation,
+                "calibration_mean": mean,
+                "calibration_scale": scale,
+                "weight": weight,
+            }
+            if name == "positive-ridgecv":
+                member["selected_alpha"] = float(self.ridge.alpha_)
+                member["candidate_alphas"] = list(self.RIDGE_ALPHAS)
+            else:
+                member["tree_count"] = self.tree_count
+                member["min_samples_leaf"] = 2
+                member["max_features"] = 0.7 if name == "random-forest" else 1.0
+            members.append(member)
+        return {
+            "kind": self.KIND,
+            "seed": self.seed,
+            "tree_count": self.tree_count,
+            "dataset_sha256": self.dataset_sha256,
+            "fitness_aggregation": "minimum-by-action",
+            "training_rows": self.training_rows,
+            "unique_training_actions": self.unique_training_actions,
+            "positive_training_actions": self.positive_training_actions,
+            "packages": {
+                "numpy": np.__version__,
+                "scikit_learn": sklearn.__version__,
+            },
+            "members": members,
+        }
 
 
 def select_active_candidates(

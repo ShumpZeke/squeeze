@@ -1,0 +1,122 @@
+{
+  "checkpoint": {
+    "bytes": 1075445,
+    "path": "checkpoints/tier1-pythia-160m.json",
+    "sha256": "04245ced723411a3b65497259b21267c0b4491ca39fc0d13cc2c001ace2405cb"
+  },
+  "created_at_utc": "2026-07-18T11:09:16.478386+00:00",
+  "immutable_snapshot": {
+    "bytes": 3075,
+    "path": "reports/tier1-structure-immutable-21dfe66c1a923ecfedb775f9cf1d2fc3b6f499e226f5d6d41c680ec53bd0ca17.json",
+    "sha256": "21dfe66c1a923ecfedb775f9cf1d2fc3b6f499e226f5d6d41c680ec53bd0ca17"
+  },
+  "local_llm": {
+    "accepted_changes": 20,
+    "api_calls": 33,
+    "model": "qwen2.5-0.5b-instruct"
+  },
+  "milestone": "M6-tier1-search-mechanics",
+  "provenance": {
+    "evaluation_identity": "44322ba33814485b2387bde70c1953065288e558cda9ff4f29473336f7e8f1ac",
+    "evaluation_identity_components": {
+      "checkpoint": {
+        "bytes": 1075445,
+        "path": "checkpoints/tier1-pythia-160m.json",
+        "sha256": "04245ced723411a3b65497259b21267c0b4491ca39fc0d13cc2c001ace2405cb"
+      },
+      "config_snapshot": {
+        "batch_size": 2,
+        "checkpoint_path": "checkpoints/tier1-pythia-160m.json",
+        "compression_bucket_width": 0.1,
+        "dataset_config": "wikitext-2-raw-v1",
+        "dataset_id": "Salesforce/wikitext",
+        "dataset_revision": "b08601e04326c79dfdd32d625aee71d232d685c3",
+        "decode_new_tokens": 16,
+        "decode_prompt_tokens": 16,
+        "decode_warmups": 1,
+        "elites_per_island": 3,
+        "fitness_probe_samples": 128,
+        "fitness_probe_sequence_length": 64,
+        "fitness_probe_split": "train",
+        "generations": 10,
+        "heldout_interval": 10,
+        "heldout_max_relative_divergence": 0.1,
+        "heldout_probe_samples": 32,
+        "heldout_probe_sequence_length": 64,
+        "heldout_seed": 1730,
+        "heldout_split": "validation",
+        "islands": 2,
+        "kl_weight": 2.0,
+        "local_llm_endpoint": "http://127.0.0.1:1234",
+        "local_llm_model": "qwen2.5-0.5b-instruct",
+        "local_llm_timeout_seconds": 60.0,
+        "lockfile_path": "requirements/baselines-lock.txt",
+        "model_id": "EleutherAI/pythia-160m",
+        "model_revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+        "output_path": "reports/tier1.json",
+        "schema_version": 1,
+        "seed": 1729,
+        "size_weight": 1.0,
+        "smoke_decode_new_tokens": 4,
+        "smoke_fitness_probe_samples": 4,
+        "smoke_generations": 2,
+        "smoke_heldout_probe_samples": 4,
+        "smoke_mode": false,
+        "smoke_stage2_frontier_candidates": 1,
+        "speed_bucket_width": 5.0,
+        "speed_weight": 0.5,
+        "stage2_frontier_candidates": 3,
+        "target_runtime": "onnxruntime-cpu",
+        "threads": 6,
+        "tokenizer_revision": "50f5173d932e8e61f858120bcb800b97af589f46",
+        "watchdog_maximum_restarts": 3,
+        "watchdog_stale_after_seconds": 1800.0
+      },
+      "lockfile_sha256": "774dbaec5a5ac78d78c83ddf083311a645b62740adbdebfbb1e825a89ee86ab0",
+      "probe_sha256": "cfb8649d3dcfcd598ea24683aa62a44e2813e05643fcb709053ba1c1051a2d8e",
+      "seed": 1729,
+      "source_report": {
+        "bytes": 1531657,
+        "path": "reports/tier1.json",
+        "sha256": "a56b88ff9b6cc2feb2a058d668e906bba5d3d191b8c1ad35bf3e43e1c3db431a"
+      }
+    },
+    "git_commit": "4dbdb79938daec262aac6bf44a2183f30fb85a59",
+    "lockfile_sha256": "774dbaec5a5ac78d78c83ddf083311a645b62740adbdebfbb1e825a89ee86ab0",
+    "probe_sha256": "cfb8649d3dcfcd598ea24683aa62a44e2813e05643fcb709053ba1c1051a2d8e",
+    "seed": 1729
+  },
+  "schema_version": 1,
+  "search": {
+    "archive": {
+      "cell_count": 26
+    },
+    "arm_stats": {
+      "local-llm": {
+        "proposals": 20,
+        "wins": 8
+      },
+      "random": {
+        "proposals": 20,
+        "wins": 8
+      }
+    },
+    "candidate_count": 45,
+    "generation": 10,
+    "heldout_checks": [
+      {
+        "fitness_probe_kl": 0.2858682961668819,
+        "generation": 10,
+        "heldout_probe_kl": 0.26302182488143444,
+        "passed": true
+      }
+    ],
+    "islands": 2,
+    "resume_count": 1
+  },
+  "source_report": {
+    "bytes": 1531657,
+    "path": "reports/tier1.json",
+    "sha256": "a56b88ff9b6cc2feb2a058d668e906bba5d3d191b8c1ad35bf3e43e1c3db431a"
+  }
+}

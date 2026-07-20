@@ -10,8 +10,16 @@ from typing import Mapping, Sequence
 
 from squeeze.baselines.onnx_artifacts import sha256_file
 from squeeze.genome import Schedule
-from squeeze.meta_optimizer.active import compare_active_results, summarize_replay
-from squeeze.meta_optimizer.proposer import CheckpointEnsemble
+from squeeze.meta_optimizer.active import (
+    compare_active_results,
+    rank_active_parents,
+    summarize_replay,
+)
+from squeeze.meta_optimizer.proposer import (
+    CheckpointEnsemble,
+    ClassicalScheduleEnsemble,
+    schedule_action_tokens,
+)
 from squeeze.search.pipeline import PROJECT_ROOT
 from squeeze.search.tier1_pipeline import load_tier1_config
 
@@ -135,6 +143,38 @@ def validate_active_metrics(
     if report.get("status") != computed["status"]:
         raise ValueError("active status does not match comparison")
     return computed
+
+
+def validate_scorer_predictions(
+    report: Mapping[str, object], scorer: object
+) -> None:
+    evaluations = report.get("evaluations")
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ValueError("active report has no scorer evaluations")
+    schedules: list[tuple[str, ...]] = []
+    for evaluation in evaluations:
+        if not isinstance(evaluation, Mapping):
+            raise ValueError("active scorer evaluation is invalid")
+        schedule_payload = evaluation.get("schedule")
+        if not isinstance(schedule_payload, dict):
+            raise ValueError("active scorer evaluation has no schedule")
+        schedules.append(schedule_action_tokens(Schedule.from_dict(schedule_payload)))
+    scores = scorer.score_many(tuple(schedules))
+    if len(scores) != len(evaluations):
+        raise ValueError("active scorer returned the wrong number of predictions")
+    for evaluation, (predicted, uncertainty) in zip(evaluations, scores, strict=True):
+        if not _close(
+            float(evaluation.get("predicted_fitness", math.nan)),
+            predicted,
+            tolerance=1e-6,
+        ):
+            raise ValueError("active predicted fitness does not recompute")
+        if not _close(
+            float(evaluation.get("predicted_uncertainty", math.nan)),
+            uncertainty,
+            tolerance=1e-6,
+        ):
+            raise ValueError("active predicted uncertainty does not recompute")
 
 
 def validate_replay_metrics(report: Mapping[str, object]) -> dict[str, object]:
@@ -319,32 +359,63 @@ def verify_report(report_path: Path) -> dict[str, object]:
     ensemble = report.get("ensemble")
     if not isinstance(ensemble, list) or not ensemble:
         raise ValueError("active ensemble is missing")
-    run_dirs = []
-    for member in ensemble:
-        _verify_receipt(member["report"])
-        _verify_receipt(member["latest"])
-        run_dirs.append(_resolve(str(member["run_dir"])))
     selection = report.get("selection")
-    weighting = (
-        str(selection.get("ensemble_weighting", "uniform"))
+    scorer_kind = (
+        str(selection.get("scorer_kind", "transformer"))
         if isinstance(selection, Mapping)
-        else "uniform"
+        else "transformer"
     )
-    scorer = CheckpointEnsemble(
-        run_dirs=run_dirs,
-        dataset_path=dataset_path,
-        manifest_path=manifest_path,
-        device="cpu",
-        weighting=weighting,
-    )
-    for index, member in enumerate(ensemble):
-        recorded_weight = member.get("weight")
-        if recorded_weight is None:
-            if weighting != "uniform":
-                raise ValueError("weighted ensemble member has no recorded weight")
-            continue
-        if not _close(float(recorded_weight), scorer.member_weights[index]):
-            raise ValueError("ensemble member weight does not recompute")
+    scorer_receipt = report.get("scorer")
+    if scorer_kind == "classical":
+        if not isinstance(scorer_receipt, Mapping):
+            raise ValueError("classical scorer descriptor is missing")
+        scorer = ClassicalScheduleEnsemble(
+            dataset_path=dataset_path,
+            manifest_path=manifest_path,
+            seed=int(scorer_receipt.get("seed", -1)),
+            tree_count=int(scorer_receipt.get("tree_count", -1)),
+        )
+        recomputed_descriptor = scorer.descriptor()
+        if scorer_receipt != recomputed_descriptor:
+            raise ValueError("classical scorer descriptor does not recompute")
+        if ensemble != recomputed_descriptor["members"]:
+            raise ValueError("classical ensemble members do not recompute")
+        if selection.get("ensemble_weighting") != "standardized-uniform":
+            raise ValueError("classical ensemble weighting is invalid")
+    elif scorer_kind == "transformer":
+        run_dirs = []
+        for member in ensemble:
+            _verify_receipt(member["report"])
+            _verify_receipt(member["latest"])
+            run_dirs.append(_resolve(str(member["run_dir"])))
+        weighting = (
+            str(selection.get("ensemble_weighting", "uniform"))
+            if isinstance(selection, Mapping)
+            else "uniform"
+        )
+        scorer = CheckpointEnsemble(
+            run_dirs=run_dirs,
+            dataset_path=dataset_path,
+            manifest_path=manifest_path,
+            device="cpu",
+            weighting=weighting,
+        )
+        for index, member in enumerate(ensemble):
+            recorded_weight = member.get("weight")
+            if recorded_weight is None:
+                if weighting != "uniform":
+                    raise ValueError("weighted ensemble member has no recorded weight")
+                continue
+            if not _close(float(recorded_weight), scorer.member_weights[index]):
+                raise ValueError("ensemble member weight does not recompute")
+        if isinstance(scorer_receipt, Mapping):
+            if scorer_receipt.get("kind") != "transformer-checkpoint-ensemble-v1":
+                raise ValueError("transformer scorer descriptor is invalid")
+            if int(scorer_receipt.get("member_count", -1)) != len(ensemble):
+                raise ValueError("transformer scorer member count does not recompute")
+    else:
+        raise ValueError(f"active scorer kind is invalid: {scorer_kind}")
+    validate_scorer_predictions(report, scorer)
 
     source_report = json.loads(source_report_path.read_text(encoding="utf-8"))
     if report.get("evaluator_identity") != source_report.get("evaluation_identity"):
@@ -357,13 +428,25 @@ def verify_report(report_path: Path) -> dict[str, object]:
     if not historical_llm:
         raise ValueError("source report has no local-LLM baseline")
     prior_random = []
+    prior_reports = []
     for path in prior_paths:
         prior = json.loads(path.read_text(encoding="utf-8"))
+        prior_reports.append(prior)
         prior_random.extend(
             float(item["metrics"]["fitness"])
             for item in prior.get("evaluations", [])
             if item.get("arm") == "matched-random"
         )
+    if isinstance(selection, Mapping) and selection.get("parent_policy") == (
+        "rolling-best-source-and-prior-active"
+    ):
+        ranked_parents = rank_active_parents(
+            source_evaluations=tuple(source_report.get("evaluations", [])),
+            prior_reports=tuple(prior_reports),
+        )
+        expected_parents = [item["schedule_fingerprint"] for item in ranked_parents]
+        if selection.get("parent_fingerprints") != expected_parents:
+            raise ValueError("active rolling parents do not recompute")
     config = load_tier1_config(config_path)
     comparison = validate_active_metrics(
         report,

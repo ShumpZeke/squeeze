@@ -1,3 +1,8 @@
+import hashlib
+import json
+import math
+from pathlib import Path
+
 import pytest
 
 from squeeze.search.tier1 import (
@@ -8,12 +13,65 @@ from squeeze.search.tier1 import (
     schedule_assignments,
 )
 from squeeze.meta_optimizer.proposer import (
+    ClassicalScheduleEnsemble,
     LearnedScheduleProposer,
     enumerate_single_target_mutations,
     schedule_action_tokens,
     select_active_candidates,
     validation_ensemble_weights,
 )
+
+
+def _write_classical_dataset(root: Path) -> tuple[Path, Path, tuple[tuple[str, ...], ...]]:
+    dataset = root / "classical.jsonl"
+    manifest = root / "classical.manifest.json"
+    labels = ("int4-block128", "int4-block256", "int8-dynamic")
+    actions = tuple(
+        tuple(labels[(index // (3**position)) % 3] for position in range(4))
+        for index in range(14)
+    )
+    rows = []
+    for index, tokens in enumerate(actions):
+        split = "train" if index < 10 else "validation" if index < 12 else "test"
+        rows.append(
+            {
+                "schema_version": 1,
+                "example_id": f"example-{index}",
+                "split_group_id": f"group-{index}",
+                "split": split,
+                "source": {"sha256": "source"},
+                "target": {"evaluation_identity": "eval"},
+                "lineage": {"arm": "random", "root_fingerprint": f"root-{index}"},
+                "action": {"schedule_fingerprint": f"schedule-{index}"},
+                "action_tokens": list(tokens),
+                "outcome": {
+                    "artifact_bytes": 1000 + index,
+                    "kl_divergence": 0.1,
+                    "tok_per_s": 100.0,
+                    "fitness": 0.1 + index / 20.0,
+                },
+                "label_mask": {
+                    "artifact_bytes": True,
+                    "kl_divergence": True,
+                    "tok_per_s": True,
+                    "fitness": True,
+                },
+            }
+        )
+    payload = ("\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n").encode()
+    dataset.write_bytes(payload)
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "records": len(rows),
+                "dataset_sha256": hashlib.sha256(payload).hexdigest(),
+                "split_counts": {"train": 10, "validation": 2, "test": 2},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return dataset, manifest, actions
 
 
 def _uniform_schedule():
@@ -161,3 +219,40 @@ def test_validation_ensemble_weights_reject_invalid_metrics() -> None:
             ({"evaluation": {"validation": {"pairwise_accuracy": 1.1, "spearman": 0.0}}},),
             temperature=0.25,
         )
+
+
+def test_classical_schedule_ensemble_is_deterministic_and_described(
+    tmp_path: Path,
+) -> None:
+    dataset, manifest, actions = _write_classical_dataset(tmp_path)
+    first = ClassicalScheduleEnsemble(
+        dataset_path=dataset,
+        manifest_path=manifest,
+        seed=1745,
+        tree_count=32,
+    )
+    second = ClassicalScheduleEnsemble(
+        dataset_path=dataset,
+        manifest_path=manifest,
+        seed=1745,
+        tree_count=32,
+    )
+
+    first_scores = first.score_many(actions[10:14])
+    second_scores = second.score_many(actions[10:14])
+
+    for first_score, second_score in zip(first_scores, second_scores, strict=True):
+        assert first_score == pytest.approx(second_score)
+    assert all(math.isfinite(mean) and uncertainty >= 0 for mean, uncertainty in first_scores)
+    descriptor = first.descriptor()
+    assert descriptor["kind"] == "classical-standardized-ensemble-v1"
+    assert descriptor["unique_training_actions"] == 10
+    assert descriptor["positive_training_actions"] == 10
+    assert [member["name"] for member in descriptor["members"]] == [
+        "positive-ridgecv",
+        "random-forest",
+        "extra-trees",
+    ]
+
+    with pytest.raises(ValueError, match="unseen action"):
+        first.score_many((("not-a-real-action",) * 4,))
